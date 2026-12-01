@@ -2,7 +2,12 @@
   "providers": ["node", "python"],
   "phases": {
     "setup": {
-      "aptPkgs": ["ffmpeg"]
+      "aptPkgs": ["ffmpeg", "curl", "ca-certificates", "fonts-liberation"],
+      "cmds": [
+        "arch=\"$(uname -m)\"; case \"$arch\" in x86_64) asset=\"deep-filter-0.5.6-x86_64-unknown-linux-musl\" ;; aarch64) asset=\"deep-filter-0.5.6-aarch64-unknown-linux-gnu\" ;; *) echo \"Unsupported DeepFilterNet architecture: $arch\" >&2; exit 1 ;; esac; curl -fL \"https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/${asset}\" -o /usr/local/bin/deep-filter",
+        "chmod 0755 /usr/local/bin/deep-filter",
+        "/usr/local/bin/deep-filter --version"
+      ]
     },
     "install": {
       "cmds": ["npm install"]

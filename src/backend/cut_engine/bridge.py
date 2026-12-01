@@ -18,7 +18,8 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 if current_dir not in sys.path:
     sys.path.insert(0, current_dir)
 
-from audio import extract_wav_16k_mono, probe_duration
+from audio import extract_wav_16k_mono, extract_wav_48k_mono, probe_duration
+from denoise import denoise_audio
 from silence import detect_silences
 from plan import build_plan
 from render import render
@@ -56,6 +57,8 @@ def process_video(
         work_dir = os.path.join(output_dir, stem, ".work")
         os.makedirs(work_dir, exist_ok=True)
         audio_path = os.path.join(work_dir, "audio_16k.wav")
+        audio_48k_path = os.path.join(work_dir, "audio_48k.wav")
+        denoised_48k_path = os.path.join(work_dir, "audio_48k_denoised.wav")
 
         # 2. Extract audio with FFmpeg
         extract_wav_16k_mono(
@@ -65,15 +68,28 @@ def process_video(
         )
         mark("audio extraction finished")
 
+        extract_wav_48k_mono(
+            ffmpeg_bin,
+            Path(input_path),
+            Path(audio_48k_path),
+        )
+        denoised_path, denoise_applied, denoise_status = denoise_audio(
+            Path(audio_48k_path),
+            Path(denoised_48k_path),
+            ffmpeg_bin,
+        )
+        mark(
+            f"deepfilternet finished ({denoise_status})"
+        )
+
         duration = probe_duration(
             ffprobe_bin,
             Path(input_path),
         )
         mark(f"duration probe finished ({duration:.2f}s)")
 
-        # 3. Use the extracted WAV directly.
-        # AudioEnhancer and DeepFilterNet are not used.
-        audio_for_detection = Path(audio_path)
+        # 3. Use the cleaned 48 kHz WAV for silence detection and rendering.
+        audio_for_detection = denoised_path
 
         # 4. Detect silence with FFmpeg
         silences_fine = detect_silences(
@@ -118,7 +134,7 @@ def process_video(
             dst=Path(output_video_path),
             keep=cut_plan.keep,
             speed=speed,
-            audio_src=None,
+            audio_src=denoised_path,
             brolls=brolls,
         )
         mark("video render finished")
@@ -142,6 +158,10 @@ def process_video(
                 ],
             },
             "original_duration": duration,
+            "denoise": {
+                "applied": denoise_applied,
+                "status": denoise_status,
+            },
         }
 
     except Exception as error:

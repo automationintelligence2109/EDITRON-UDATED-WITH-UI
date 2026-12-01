@@ -16,6 +16,18 @@ def extract_wav_16k_mono(ffmpeg: str, src: Path, dst: Path) -> Path:
     return dst
 
 
+def extract_wav_48k_mono(ffmpeg: str, src: Path, dst: Path) -> Path:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.check_call([
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(src),
+        "-ac", "1", "-ar", "48000",
+        "-c:a", "pcm_s16le",
+        str(dst),
+    ])
+    return dst
+
+
 def probe_duration(ffprobe: str, src: Path) -> float:
     out = subprocess.check_output([
         ffprobe, "-v", "error",

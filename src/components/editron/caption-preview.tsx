@@ -16,6 +16,10 @@ import { activeBrollAt, isBrollImage, type BRollClip } from "@/lib/broll";
 import { activeBrollTransitionAt } from "@/lib/broll-transitions";
 import { cn } from "@/lib/utils";
 import { isInterruptedPlayback } from "@/lib/media-playback";
+import type { MotionGraphic } from "@/lib/motion-graphics";
+
+// Motion graphics are switched off for now; set to true to show them in the preview again.
+const SHOW_MOTION_PREVIEW = false;
 
 type Props = {
   videoUrl: string | null;
@@ -31,6 +35,7 @@ type Props = {
   onLoadedMetadata?: (duration: number) => void;
   onVideoDimensions?: (width: number, height: number) => void;
   brolls?: BRollClip[];
+  motionGraphics?: MotionGraphic[];
   hookTitle?: string;
   onChangeStyle?: (patch: Partial<CaptionStyle>) => void;
 };
@@ -56,6 +61,7 @@ export function CaptionPreview({
   onLoadedMetadata,
   onVideoDimensions,
   brolls = [],
+  motionGraphics = [],
   hookTitle = "",
   onChangeStyle,
 }: Props) {
@@ -79,6 +85,17 @@ export function CaptionPreview({
 
   const activeIdx = useMemo(() => activeSegmentIndex(segments, currentTime), [segments, currentTime]);
   const activeSeg = activeIdx >= 0 ? segments[activeIdx] : null;
+  const activeMotionGraphics = useMemo(
+    () =>
+      !SHOW_MOTION_PREVIEW
+        ? []
+        : motionGraphics.filter(
+            (element) =>
+              currentTime >= element.start &&
+              currentTime < element.end,
+          ),
+    [motionGraphics, currentTime],
+  );
 
   const textTransform = style.uppercase ? "uppercase" : "none";
   const fontWeight = style.fontWeight ?? (style.bold ? 800 : 500);
@@ -414,6 +431,83 @@ export function CaptionPreview({
             </div>
           </div>
         )}
+
+        {activeMotionGraphics.map((element) => {
+          const progress = Math.max(
+            0,
+            Math.min(1, (currentTime - element.start) / (element.end - element.start)),
+          );
+          const horizontalClass =
+            element.position.includes("left")
+              ? "left-5 sm:left-8"
+              : element.position.includes("right")
+                ? "right-5 sm:right-8"
+                : "left-1/2";
+          const verticalClass =
+            element.position.includes("top")
+              ? "top-5 sm:top-8"
+              : element.position.includes("bottom")
+                ? "bottom-16 sm:bottom-20"
+                : "top-1/2";
+          const xOffset = element.position.includes("left") || element.position.includes("right")
+            ? "0%"
+            : "-50%";
+          const yOffset = element.position === "center" ? "-50%" : "0%";
+          const motionTransform = progress < 0.15
+            ? `translate(${xOffset}, ${yOffset}) translateY(${8 - progress * 53}px) scale(${0.96 + progress * 0.27})`
+            : `translate(${xOffset}, ${yOffset}) scale(1)`;
+
+          if (!element.text) {
+            return null;
+          }
+
+          if (element.type === "keyword-highlight") {
+            return (
+              <div
+                key={element.id}
+                className={cn(
+                  "pointer-events-none absolute z-30 max-w-[85%] px-3 py-1.5 text-center text-[clamp(14px,3.2vw,28px)] font-black leading-tight text-white",
+                  horizontalClass,
+                  verticalClass,
+                )}
+                style={{
+                  opacity: progress < 0.82 ? 1 : 1 - ((progress - 0.82) / 0.18),
+                  transform: motionTransform,
+                  textShadow: "0 3px 16px rgba(0,0,0,0.82)",
+                }}
+              >
+                <span
+                  className="box-decoration-clone px-2 py-1"
+                  style={{
+                    backgroundColor: element.accentColor,
+                    borderRadius: "5px",
+                  }}
+                >
+                  {element.text}
+                </span>
+              </div>
+            );
+          }
+
+          return (
+            <div
+              key={element.id}
+              className={cn(
+                "pointer-events-none absolute z-30 max-w-[78%] rounded-lg border border-white/15 bg-black/78 px-4 py-2 text-sm font-bold text-white shadow-2xl backdrop-blur-sm sm:px-5 sm:py-3 sm:text-base",
+                horizontalClass,
+                verticalClass,
+              )}
+              style={{
+                opacity: progress < 0.82 ? 1 : 1 - ((progress - 0.82) / 0.18),
+                transform: motionTransform,
+                borderLeftWidth: "3px",
+                borderLeftColor: element.accentColor,
+              }}
+            >
+              {element.text}
+            </div>
+          );
+        })}
 
         {!videoUrl && (
           <div

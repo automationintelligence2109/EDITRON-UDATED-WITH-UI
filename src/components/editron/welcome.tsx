@@ -307,7 +307,7 @@ export function Welcome() {
         id="video-upload-input"
         type="file"
         className="hidden"
-        accept=".mp4,.mp3,.wav,.m4a,.webm,.mov,.ogg,.aac,.mkv"
+        accept="video/*,audio/*,.mp4,.mp3,.wav,.m4a,.webm,.mov,.ogg,.aac,.mkv,.m4v,.3gp,.avi"
         onChange={onFileSelect}
       />
       <AnimatePresence mode="wait">

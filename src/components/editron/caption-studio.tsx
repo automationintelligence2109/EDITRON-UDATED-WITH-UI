@@ -90,6 +90,10 @@ import { RecordingError, supportedRecordingTypes } from "@/lib/export-recording"
 import { isInterruptedPlayback } from "@/lib/media-playback";
 import { hasUnsavedWorkspaceWork } from "@/lib/workspace-session";
 import { brollBelongsToSegment, regroupCaptions } from "@/lib/caption-regroup";
+import {
+  type MotionGraphic,
+  type MotionIntensity,
+} from "@/lib/motion-graphics";
 
 type Stage = "idle" | "uploading" | "queued" | "transcribing" | "timing" | "done" | "error";
 
@@ -99,7 +103,7 @@ const STAGE_LABELS: Record<Stage, string> = {
   queued: "Waiting for a video worker…",
   transcribing: "Processing video…",
   timing: "Aligning word timings…",
-  done: "Captions ready",
+  done: "Edit done",
   error: "Something went wrong",
 };
 
@@ -125,7 +129,7 @@ function ProcessingMessage() {
   );
 }
 
-const ACCEPTED = ".mp4,.mp3,.wav,.m4a,.webm,.mov,.ogg,.aac,.mkv";
+const ACCEPTED = "video/*,audio/*,.mp4,.mp3,.wav,.m4a,.webm,.mov,.ogg,.aac,.mkv,.m4v,.3gp,.avi";
 
 export function CaptionStudio({
   initialFile = null,
@@ -156,6 +160,9 @@ export function CaptionStudio({
   const [style, setStyle] = useState<CaptionStyle>(DEFAULT_STYLE);
   const [brolls, setBrolls] = useState<BRollClip[]>([]);
   const [brollTransitionsEnabled, setBrollTransitionsEnabled] = useState(true);
+  const [motionGraphics, setMotionGraphics] = useState<MotionGraphic[]>([]);
+  const [motionIntensity, setMotionIntensity] = useState<MotionIntensity>("balanced");
+  const [motionSource, setMotionSource] = useState<"ai" | "deterministic" | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [aspectRatio, setAspectRatio] = useState<number>(16 / 9);
@@ -163,7 +170,7 @@ export function CaptionStudio({
   const [isPlaying, setIsPlaying] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
-  const [activeTab, setActiveTab] = useState<"captions" | "style">("captions");
+  const [activeTab, setActiveTab] = useState<"captions" | "style">("style");
 
   const [suggestions, setSuggestions] = useState<Record<string, any>>({});
   const skipSuggestionsRef = useRef(false);
@@ -349,6 +356,9 @@ export function CaptionStudio({
     wordsPerCaption,
     autoEmojiEnabled: true,
     brollTransitionsEnabled,
+    motionGraphics,
+    motionIntensity,
+    motionSource: motionSource ?? undefined,
   }), [
     sourceName,
     isAudio,
@@ -358,6 +368,9 @@ export function CaptionStudio({
     aspectRatio,
     wordsPerCaption,
     brollTransitionsEnabled,
+    motionGraphics,
+    motionIntensity,
+    motionSource,
   ]);
 
   useEffect(() => {
@@ -437,6 +450,9 @@ export function CaptionStudio({
     aspectRatio,
     wordsPerCaption,
     brollTransitionsEnabled,
+    motionGraphics,
+    motionIntensity,
+    motionSource,
     onSavedProjectChange,
     saveRetry,
   ]);
@@ -476,11 +492,22 @@ export function CaptionStudio({
       projectIdRef.current = null;
       setProjectSaveState("idle");
       setVideoUrl(url);
-      setIsAudio(!f.type.startsWith("video/"));
+      // Some phones and browsers report an empty type, so fall back to the extension.
+      setIsAudio(
+        f.type
+          ? !f.type.startsWith("video/")
+          : /\.(mp3|wav|m4a|ogg|aac)$/i.test(f.name),
+      );
       setBrollTransitionsEnabled(true);
       setStyle(DEFAULT_STYLE);
       setSegments([]);
       setBrolls([]);
+      setMotionGraphics([]);
+      setMotionSource(null);
+      setMotionIntensity("balanced");
+      setMotionGraphics([]);
+      setMotionIntensity("balanced");
+      setMotionSource(null);
       setCurrentTime(0);
       setDuration(0);
       setIsPlaying(false);
@@ -529,9 +556,11 @@ export function CaptionStudio({
         setWordsPerCaption(snapshot.wordsPerCaption);
         setWordsPerCaptionInput(String(snapshot.wordsPerCaption));
         setBrollTransitionsEnabled(snapshot.brollTransitionsEnabled ?? true);
+        setMotionGraphics(snapshot.motionGraphics ?? []);
+        setMotionIntensity(snapshot.motionIntensity ?? "balanced");
+        setMotionSource(snapshot.motionSource ?? (snapshot.motionGraphics?.length ? "deterministic" : null));
         setVideoUrl(savedVideoUrl);
         setStage("done");
-        setActiveTab("captions");
         setProjectLoadState("ready");
         setProjectSaveState("saved");
       })
@@ -681,11 +710,27 @@ export function CaptionStudio({
       }
 
       setSegments(rawSegs);
+      setMotionGraphics(
+        Array.isArray(data.motionGraphics)
+          ? data.motionGraphics
+          : [],
+      );
+      setMotionSource(
+        data.motionSource === "ai" || data.motionSource === "deterministic"
+          ? data.motionSource
+          : null,
+      );
+      setMotionIntensity(
+        data.motionIntensity === "minimal" ||
+        data.motionIntensity === "balanced" ||
+        data.motionIntensity === "dynamic"
+          ? data.motionIntensity
+          : "balanced",
+      );
       setStage("done");
-      setActiveTab("captions");
       toast({
-        title: "Captions ready!",
-        description: `${rawSegs.length} caption segments generated.`,
+        title: "Edit done!",
+        description: "Your video is edited and ready in the studio.",
       });
     } catch (err: unknown) {
       if (requestId !== generationRequestIdRef.current) return;
@@ -983,7 +1028,7 @@ export function CaptionStudio({
 
     setIsExportingVideo(true);
     setExportProgress(0);
-    setExportMsg("Preparing canvas…");
+    setExportMsg("Getting your video ready…");
 
     let video = previewVideo;
     const wasMuted = video.muted;
@@ -1079,6 +1124,8 @@ export function CaptionStudio({
       canvas.height = ch;
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("Canvas not supported");
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
 
       video.pause();
       if (video.currentTime !== 0) {
@@ -1148,7 +1195,8 @@ export function CaptionStudio({
         recorder = new MediaRecorder(combinedStream, {
           mimeType,
           videoBitsPerSecond:
-            exportQuality === "4k" ? 30_000_000 : exportQuality === "1080p" ? 8_000_000 : exportQuality === "720p" ? 5_000_000 : 2_500_000,
+            exportQuality === "4k" ? 40_000_000 : exportQuality === "1080p" ? 14_000_000 : exportQuality === "720p" ? 8_000_000 : 3_500_000,
+          audioBitsPerSecond: 192_000,
         });
       } catch (error) {
         throw new RecordingError(`Could not initialize ${mimeType}: ${error instanceof Error ? error.message : String(error)}`);
@@ -1184,7 +1232,7 @@ export function CaptionStudio({
       let lastActiveTransitionAssetId: string | null = null;
       const verifiedCanvasSources = new Set<string>();
       if (brolls.length) {
-        setExportMsg("Loading b-roll clips…");
+        setExportMsg("Getting your video ready…");
         await Promise.all(
           brolls.map(
             (b) => {
@@ -1286,7 +1334,7 @@ export function CaptionStudio({
         }
       }
 
-      setExportMsg("Recording…");
+      setExportMsg("Exporting your video…");
 
       try {
         recorder.start(100);
@@ -1415,6 +1463,7 @@ export function CaptionStudio({
         if (seg) {
           drawCaption(ctx, seg, cw, ch, style, fontFamilyCss, fontWeight, fontStyle, t, previewVideo);
         }
+        // Motion graphics are switched off for now, so they are not burned into exports either.
 
         setExportProgress(Math.min(100, Math.round((t / totalDuration) * 100)));
 
@@ -1449,7 +1498,7 @@ export function CaptionStudio({
         : actualType.startsWith("video/webm") ? "webm" : null;
       if (!fileExt) throw new Error("The browser produced an unsupported video format.");
 
-      setExportMsg("Saving file…");
+      setExportMsg("Finishing up…");
       setExportProgress(100);
 
       const url = URL.createObjectURL(blob);
@@ -1495,17 +1544,17 @@ export function CaptionStudio({
         });
       }
 
-      setExportMsg(`${fileExt.toUpperCase()} download started.`);
+      setExportMsg("Your download has started.");
       setIsExportingVideo(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Video export failed";
       if (err instanceof RecordingError && attempt + 1 < candidateCount) {
         console.warn("[exportVideo] Encoder failed; trying another format:", msg);
-        setExportMsg("Trying another video format…");
+        setExportMsg("Still working on it…");
         retry = true;
       } else {
         console.error("[exportVideo]", msg);
-        setExportMsg(`Export failed: ${msg}`);
+        setExportMsg("Export failed. Please try again, or use Chrome on a laptop or desktop.");
         setIsExportingVideo(false);
       }
     } finally {
@@ -1589,6 +1638,90 @@ export function CaptionStudio({
     const x = (cw - vw * scale) / 2;
     const y = (ch - vh * scale) / 2;
     ctx.drawImage(el, x, y, vw * scale, vh * scale);
+  }
+  function drawMotionGraphics(
+    ctx: CanvasRenderingContext2D,
+    elements: MotionGraphic[],
+    cw: number,
+    ch: number,
+    time: number,
+  ) {
+    for (const element of elements) {
+      if (!element.text || time < element.start || time >= element.end) continue;
+
+      const progress = Math.max(
+        0,
+        Math.min(1, (time - element.start) / (element.end - element.start)),
+      );
+      const fade = progress > 0.82 ? 1 - ((progress - 0.82) / 0.18) : 1;
+      const reveal = progress < 0.15 ? 8 - progress * 53 : 0;
+      const fontSize = Math.round(ch * (element.type === "keyword-highlight" ? 0.055 : 0.034));
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, fade);
+      ctx.font = `800 ${fontSize}px ${getFontFamily(style.fontFamily)}`;
+      ctx.textBaseline = "middle";
+
+      let centerX = cw / 2;
+      if (element.position.includes("left")) centerX = cw * 0.06;
+      if (element.position.includes("right")) centerX = cw * 0.94;
+      let centerY = ch / 2;
+      if (element.position.includes("top")) centerY = ch * 0.12;
+      if (element.position.includes("bottom")) centerY = ch * 0.82;
+      centerY += reveal * (ch / 1080);
+
+      const maxWidth = cw * 0.78;
+      const words = element.text.split(/\s+/).filter(Boolean);
+      let line = "";
+      const lines: string[] = [];
+      for (const word of words) {
+        const test = line ? `${line} ${word}` : word;
+        if (ctx.measureText(test).width > maxWidth && line) {
+          lines.push(line);
+          line = word;
+        } else {
+          line = test;
+        }
+      }
+      if (line) lines.push(line);
+
+      const lineHeight = fontSize * 1.15;
+      const boxHeight = lines.length * lineHeight + fontSize * 0.45;
+      const boxWidth = Math.min(
+        maxWidth,
+        Math.max(...lines.map((lineText) => ctx.measureText(lineText).width)) + fontSize,
+      );
+      const boxX =
+        element.position.includes("left")
+          ? centerX
+          : element.position.includes("right")
+            ? centerX - boxWidth
+            : centerX - boxWidth / 2;
+      const boxY = centerY - boxHeight / 2;
+
+      if (element.type === "keyword-highlight") {
+        ctx.fillStyle = element.accentColor;
+        ctx.fillRect(boxX, boxY, boxWidth, boxHeight);
+      } else {
+        ctx.fillStyle = "rgba(0, 0, 0, 0.78)";
+        ctx.fillRect(boxX, boxY, boxWidth, boxHeight);
+        ctx.fillStyle = element.accentColor;
+        ctx.fillRect(boxX, boxY, Math.max(3, cw * 0.004), boxHeight);
+      }
+
+      ctx.fillStyle = "#FFFFFF";
+      ctx.textAlign = "center";
+      ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+      ctx.shadowBlur = fontSize * 0.35;
+      ctx.shadowOffsetY = fontSize * 0.08;
+      for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+        ctx.fillText(
+          lines[lineIndex],
+          boxX + boxWidth / 2,
+          boxY + fontSize * 0.65 + lineIndex * lineHeight,
+        );
+      }
+      ctx.restore();
+    }
   }
   function drawCaption(
     ctx: CanvasRenderingContext2D,
@@ -1883,7 +2016,7 @@ export function CaptionStudio({
                   isProcessing
                     ? "Processing…"
                     : stage === "done"
-                      ? "Captions ready"
+                      ? "Edit done"
                       : "Edit now"
                 }
                 onClick={generate}
@@ -1967,6 +2100,7 @@ export function CaptionStudio({
                       }
                     }}
                     brolls={brolls}
+                    motionGraphics={motionGraphics}
                     hookTitle=""
                     onChangeStyle={(patch) => setStyle((s) => ({ ...s, ...patch }))}
                   />
@@ -2283,11 +2417,10 @@ export function CaptionStudio({
 
               {activeTab === "style" && (
                 <div className="rounded-xl border border-border bg-card p-4">
-                  <div className="flex items-center justify-between mb-4">
+                  <div className="mb-3 border-t border-border pt-3">
                     <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                       Global Style Settings
                     </h4>
-                    <Settings2 className="size-4 text-muted-foreground" />
                   </div>
                   <div
                     role="region"

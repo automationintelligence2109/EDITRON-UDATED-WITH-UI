@@ -29,7 +29,18 @@ const INPUT_MIME_TYPES: Record<string, string[]> = {
   ".ogg": ["audio/ogg", "application/ogg"],
   ".aac": ["audio/aac", "audio/x-aac"],
   ".mkv": ["video/x-matroska"],
+  ".m4v": ["video/x-m4v", "video/mp4"],
+  ".3gp": ["video/3gpp", "audio/3gpp"],
+  ".avi": ["video/x-msvideo", "video/avi"],
 };
+
+// Phones and some browsers report unusual or empty MIME types, so trust the
+// extension and only reject types that are clearly not audio or video.
+function isAcceptableMimeType(type: string): boolean {
+  if (!type || type === "application/octet-stream") return true;
+  return type.startsWith("video/") || type.startsWith("audio/") ||
+    type === "application/ogg";
+}
 
 async function* readWebFile(file: File): AsyncGenerator<Buffer> {
   const reader = file.stream().getReader();
@@ -107,8 +118,7 @@ export async function POST(request: NextRequest) {
   }
   const sourceName = file.name.trim().slice(0, 255);
   const extension = sourceName.slice(sourceName.lastIndexOf(".")).toLowerCase();
-  if (!sourceName || !INPUT_MIME_TYPES[extension] ||
-    (file.type && !INPUT_MIME_TYPES[extension].includes(file.type))) {
+  if (!sourceName || !INPUT_MIME_TYPES[extension] || !isAcceptableMimeType(file.type)) {
     return NextResponse.json({ success: false, error: "Unsupported file type." }, { status: 415 });
   }
   if (file.size === 0 || file.size > MAX_UPLOAD_BYTES) {

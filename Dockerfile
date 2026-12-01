@@ -52,6 +52,8 @@ RUN test -f /app/.next/standalone/server.js && \
 # =========================
 FROM node:22-slim AS runner
 
+ARG DEEPFILTERNET_VERSION=0.5.6
+
 WORKDIR /app
 
 ENV NODE_ENV=production
@@ -60,6 +62,9 @@ ENV HOSTNAME=0.0.0.0
 ENV PORT=3000
 ENV PYTHON_BIN=python3
 ENV FFMPEG_PATH=ffmpeg
+ENV DEEPFILTER_BIN=/usr/local/bin/deep-filter
+ENV DEEPFILTER_ENABLED=true
+ENV DEEPFILTER_TIMEOUT_SECONDS=1200
 
 # Install only runtime tools
 RUN apt-get update && \
@@ -69,8 +74,21 @@ RUN apt-get update && \
         ffmpeg \
         ca-certificates \
         openssl \
-        curl && \
+        curl \
+        fonts-liberation && \
     rm -rf /var/lib/apt/lists/*
+
+RUN arch="$(uname -m)"; \
+    case "$arch" in \
+        x86_64) asset="deep-filter-${DEEPFILTERNET_VERSION}-x86_64-unknown-linux-musl" ;; \
+        aarch64) asset="deep-filter-${DEEPFILTERNET_VERSION}-aarch64-unknown-linux-gnu" ;; \
+        *) echo "Unsupported DeepFilterNet architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fL \
+        "https://github.com/Rikorose/DeepFilterNet/releases/download/v${DEEPFILTERNET_VERSION}/${asset}" \
+        -o /usr/local/bin/deep-filter && \
+    chmod 0755 /usr/local/bin/deep-filter && \
+    /usr/local/bin/deep-filter --version
 
 # Copy the minimal Next.js standalone server
 COPY --from=builder /app/.next/standalone ./

@@ -17,6 +17,14 @@ import Replicate from "replicate";
 import { getR2Client, getUserR2Prefix } from "@/lib/r2";
 import { applyAutoEmojis } from "@/lib/emojis";
 import { createReplicateFetch, isReplicateRateLimitError } from "@/lib/transcription/replicate-fetch";
+import {
+  makeFallbackMotionPlan,
+  mergeMotionPlans,
+  parseMotionPlanText,
+  type MotionPlan,
+} from "@/lib/motion-graphics";
+import { buildMotionPrompt } from "@/lib/motion-director-prompt";
+import type { CaptionSegment } from "@/lib/captions";
 import type {
   TranscriptionJobData,
   TranscriptionProgress,
@@ -32,6 +40,7 @@ const MAX_DURATION_SECONDS = 30 * 60;
 const MAX_PROCESSING_TIME_MS = 55 * 60 * 1000;
 const INPUT_EXTENSIONS = new Set([
   ".mp4", ".mp3", ".wav", ".m4a", ".webm", ".mov", ".ogg", ".aac", ".mkv",
+  ".m4v", ".3gp", ".avi",
 ]);
 
 type WordItem = { word: string; start: number; end: number };
@@ -122,6 +131,50 @@ export function groupIntoCaptions(words: WordItem[], wordsPerCaption: number): W
   return captions;
 }
 
+async function generateAutomaticMotionPlan(
+  segments: CaptionSegment[],
+  duration: number,
+): Promise<MotionPlan> {
+  const fallback = makeFallbackMotionPlan(
+    segments,
+    duration,
+    "dynamic",
+  );
+  const token = process.env.REPLICATE_API_TOKEN;
+  const model = process.env.MOTION_GRAPHICS_MODEL || "openai/gpt-oss-20b";
+  if (!token) return fallback;
+
+  const prompt = buildMotionPrompt(segments, duration);
+
+  try {
+    const replicate = new Replicate({
+      auth: token,
+      fetch: createReplicateFetch(),
+    });
+    const output = await replicate.run(model as `${string}/${string}` | `${string}/${string}:${string}`, {
+      input: {
+        prompt,
+        max_tokens: 1800,
+        temperature: 0.4,
+        presence_penalty: 0,
+        frequency_penalty: 0,
+      },
+    });
+    const plan = parseMotionPlanText(output, duration, segments);
+    if (plan.elements.length === 0) {
+      console.warn(
+        "[Transcribe worker] Motion AI returned no usable graphics; raw output:",
+        JSON.stringify(output).slice(0, 400),
+      );
+      return fallback;
+    }
+    return mergeMotionPlans(plan, fallback, duration);
+  } catch (error) {
+    console.warn("[Transcribe worker] Automatic motion planning failed; using deterministic fallback.", error);
+    return fallback;
+  }
+}
+
 async function updateProgress(
   onProgress: (progress: TranscriptionProgress) => Promise<void>,
   stage: string,
@@ -199,12 +252,50 @@ export async function processTranscriptionJob(
       success?: unknown;
       output_path?: unknown;
       error?: unknown;
+      denoise?: {
+        applied?: unknown;
+        status?: unknown;
+      };
     };
     if (cutResult.success !== true || typeof cutResult.output_path !== "string") {
       const errorMessage = typeof cutResult.error === "string" ? cutResult.error : "";
       throw new Error(errorMessage || "The video processor failed.");
     }
-    const outputPath = cutResult.output_path;
+    let outputPath = cutResult.output_path;
+    let motionDuration = inputDuration;
+    try {
+      const { stdout: processedDurationOutput } = await execFileAsync(
+        FFPROBE,
+        [
+          "-v", "error",
+          "-show_entries", "format=duration",
+          "-of", "default=noprint_wrappers=1:nokey=1",
+          outputPath,
+        ],
+        { encoding: "utf8", timeout: 15_000, maxBuffer: 1024 * 1024 },
+      );
+      const processedDuration = Number(processedDurationOutput.trim());
+      if (Number.isFinite(processedDuration) && processedDuration > 0) {
+        motionDuration = processedDuration;
+      }
+    } catch (error) {
+      console.warn("[Transcribe worker] Could not probe processed video duration for motion planning.", error);
+    }
+    const denoiseApplied =
+      typeof cutResult.denoise?.applied === "boolean"
+        ? cutResult.denoise.applied
+        : false;
+    const denoiseStatus =
+      typeof cutResult.denoise?.status === "string"
+        ? cutResult.denoise.status
+        : "unknown";
+    if (denoiseApplied) {
+      console.log("[Transcribe worker] DeepFilterNet noise reduction applied.");
+    } else {
+      console.warn(
+        `[Transcribe worker] DeepFilterNet fallback used (${denoiseStatus}).`,
+      );
+    }
 
     await updateProgress(onProgress, "extracting_audio", 45);
     await execFileAsync(FFMPEG, [
@@ -267,7 +358,6 @@ export async function processTranscriptionJob(
       throw new TranscriptionInputError("No speech detected in this video.");
     }
 
-    await updateProgress(onProgress, "saving_video", 85);
     const captions = groupIntoCaptions(words, job.wordsPerCaption).map((caption, index) => ({
       id: `${job.jobId}-${index}`,
       start: caption.start,
@@ -275,6 +365,15 @@ export async function processTranscriptionJob(
       text: caption.text,
       words: caption.words,
     }));
+    await updateProgress(onProgress, "planning_motion", 78);
+    const motionPlan = await generateAutomaticMotionPlan(
+      captions,
+      motionDuration,
+    );
+    console.log(
+      `[Transcribe worker] Motion plan: ${motionPlan.source}, ${motionPlan.elements.length} graphic(s).`,
+    );
+    await updateProgress(onProgress, "saving_video", 85);
     const processedVideoInfo = await stat(outputPath);
     const resultSourceKey = `${getUserR2Prefix(job.userId)}source/${job.jobId}.mp4`;
     await r2.client.send(new PutObjectCommand({
@@ -292,6 +391,11 @@ export async function processTranscriptionJob(
       mode: job.mode,
       sourceKey: resultSourceKey,
       elapsedMs: Date.now() - startedAt,
+      denoiseApplied,
+      denoiseStatus,
+      motionGraphics: motionPlan.elements,
+      motionSource: motionPlan.source,
+      motionIntensity: "balanced",
     };
   } finally {
     if (audioObjectKey && r2) {
