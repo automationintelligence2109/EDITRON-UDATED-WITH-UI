@@ -131,6 +131,11 @@ export async function POST(request: NextRequest) {
   const modeValue = formData.get("mode");
   const mode = modeValue === "translate" ? "translate" : "transcribe";
   const wordsPerCaption = getWordsPerCaption(formData.get("words_per_caption"));
+  const trimPresetValue = formData.get("trim_preset");
+  const trimPreset =
+    trimPresetValue === "off" || trimPresetValue === "natural" || trimPresetValue === "tight"
+      ? trimPresetValue
+      : "natural";
   const jobId = randomUUID();
   const sourceKey = `${getUserR2Prefix(userId)}transcription-input/${jobId}${extension}`;
   const r2 = getR2Client();
@@ -154,6 +159,7 @@ export async function POST(request: NextRequest) {
       sourceName,
       mode,
       wordsPerCaption,
+      trimPreset,
     };
 
     if (shouldUseLocalTranscriptionJobs()) {

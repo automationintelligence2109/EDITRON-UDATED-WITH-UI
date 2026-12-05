@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import {
   CircleUserRound,
   Folder,
@@ -25,6 +25,9 @@ import { parseWorkspaceSession, type StudioPage } from "@/lib/workspace-session"
 import { toast } from "@/hooks/use-toast";
 const AUTH_ENABLED = process.env.NEXT_PUBLIC_AUTH_ENABLED === "true";
 const WORKSPACE_KEY = "editron-workspace";
+const subscribeToHydration = () => () => {};
+const getHydrationSnapshot = () => true;
+const getServerHydrationSnapshot = () => false;
 
 function StudioSidebar({
   onHome,
@@ -195,30 +198,43 @@ function StudioSidebar({
 export function Welcome() {
   const { data: session, status } = useSession();
   const guestSession = useGuestSession();
-  const [showStudio, setShowStudio] = useState(false);
-  const [studioPage, setStudioPage] = useState<StudioPage>("editor");
+  const hasHydrated = useSyncExternalStore(
+    subscribeToHydration,
+    getHydrationSnapshot,
+    getServerHydrationSnapshot
+  );
+  const [workspaceRestore] = useState(() => {
+    if (typeof window === "undefined") {
+      return { workspace: null, error: null };
+    }
+
+    try {
+      const stored = sessionStorage.getItem(WORKSPACE_KEY);
+      return {
+        workspace: stored ? parseWorkspaceSession(stored) : null,
+        error: null,
+      };
+    } catch (error) {
+      return { workspace: null, error };
+    }
+  });
+  const [showStudio, setShowStudio] = useState(() => workspaceRestore.workspace !== null);
+  const [studioPage, setStudioPage] = useState<StudioPage>(
+    () => workspaceRestore.workspace?.page ?? "editor"
+  );
   const [initialFile, setInitialFile] = useState<File | null>(null);
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
-  const [savedProjectId, setSavedProjectId] = useState<string | null>(null);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(
+    () => workspaceRestore.workspace?.projectId ?? null
+  );
+  const [savedProjectId, setSavedProjectId] = useState<string | null>(
+    () => workspaceRestore.workspace?.projectId ?? null
+  );
   const [editorSession, setEditorSession] = useState(0);
-  const [workspaceRestored, setWorkspaceRestored] = useState(false);
   const [hasUnsavedWork, setHasUnsavedWork] = useState(false);
 
   useEffect(() => {
-    try {
-      const stored = sessionStorage.getItem(WORKSPACE_KEY);
-      if (stored) {
-        const workspace = parseWorkspaceSession(stored);
-        if (workspace) {
-          setShowStudio(true);
-          setStudioPage(workspace.page);
-          if (workspace.projectId) {
-            setActiveProjectId(workspace.projectId);
-            setSavedProjectId(workspace.projectId);
-          }
-        }
-      }
-    } catch (error) {
+    if (workspaceRestore.error) {
+      const error = workspaceRestore.error;
       console.error("[Welcome] Could not restore the workspace:", error);
       toast({
         title: "Workspace could not be restored",
@@ -226,11 +242,10 @@ export function Welcome() {
         variant: "destructive",
       });
     }
-    setWorkspaceRestored(true);
-  }, []);
+  }, [workspaceRestore.error]);
 
   useEffect(() => {
-    if (!workspaceRestored) return;
+    if (!hasHydrated) return;
     try {
       if (showStudio) {
         sessionStorage.setItem(WORKSPACE_KEY, JSON.stringify({
@@ -248,7 +263,7 @@ export function Welcome() {
         variant: "destructive",
       });
     }
-  }, [workspaceRestored, showStudio, studioPage, savedProjectId]);
+  }, [hasHydrated, showStudio, studioPage, savedProjectId]);
 
   const handleUpload = () => {
     if (AUTH_ENABLED && status === "loading") return;
@@ -297,7 +312,7 @@ export function Welcome() {
     e.currentTarget.value = "";
   };
 
-  if (!workspaceRestored) {
+  if (!hasHydrated) {
     return <div className="min-h-screen bg-black" aria-busy="true" />;
   }
 

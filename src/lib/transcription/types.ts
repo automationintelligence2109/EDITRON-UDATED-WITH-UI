@@ -1,3 +1,5 @@
+export type TrimPreset = "off" | "natural" | "tight";
+
 export type TranscriptionJobData = {
   jobId: string;
   userId: string;
@@ -5,7 +7,10 @@ export type TranscriptionJobData = {
   sourceName: string;
   mode: "transcribe" | "translate";
   wordsPerCaption: number;
+  trimPreset: TrimPreset;
 };
+
+export type TimingSource = "word" | "estimated";
 
 export type TranscriptionResult = {
   captions: Array<{
@@ -19,6 +24,7 @@ export type TranscriptionResult = {
   mode: TranscriptionJobData["mode"];
   sourceKey: string;
   elapsedMs: number;
+  timingSource: TimingSource;
   denoiseApplied?: boolean;
   denoiseStatus?: string;
   motionGraphics?: Array<{

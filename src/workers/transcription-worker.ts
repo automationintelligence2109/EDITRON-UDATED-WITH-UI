@@ -2,9 +2,12 @@ import { DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { UnrecoverableError, Worker } from "bullmq";
 import "dotenv/config";
 import { db, TranscriptionJobStatus } from "@/lib/db";
+import { validateServerEnv } from "@/lib/env";
 import { getR2Client } from "@/lib/r2";
 import { createQueueRedisConnection } from "@/lib/redis";
 import {
+  isRetryableTranscriptionError,
+  mergeTranscriptionJobMetrics,
   processTranscriptionJob,
   TranscriptionInputError,
   TranscriptionServiceError,
@@ -12,7 +15,8 @@ import {
 import { TRANSCRIPTION_QUEUE_NAME } from "@/lib/transcription/queue";
 import type { TranscriptionJobData } from "@/lib/transcription/types";
 
-const concurrencySetting = Number.parseInt(process.env.TRANSCRIPTION_WORKER_CONCURRENCY || "1", 10);
+const env = validateServerEnv();
+const concurrencySetting = Number.parseInt(env.TRANSCRIPTION_WORKER_CONCURRENCY || "1", 10);
 const concurrency = Number.isInteger(concurrencySetting) && concurrencySetting > 0
   ? Math.min(concurrencySetting, 8)
   : 1;
@@ -49,6 +53,10 @@ async function startWorker() {
               progress,
             },
           });
+        }, async (metrics) => {
+          await job.updateProgress({
+            transcriptionMetrics: mergeTranscriptionJobMetrics(job.progress, metrics),
+          });
         });
 
         await db.transcriptionJob.update({
@@ -70,10 +78,23 @@ async function startWorker() {
           console.error("[Transcribe worker] Could not delete uploaded source:", error);
         });
 
+        const summary = mergeTranscriptionJobMetrics(job.progress, {
+          stageDurationsMs: {},
+          replicateCalls: 0,
+          elapsedMs: 0,
+        });
+        console.log(`[Transcribe worker] Job summary ${JSON.stringify({
+          jobId: job.id,
+          stageDurationsMs: summary.stageDurationsMs,
+          replicateCalls: summary.replicateCalls,
+          retryCount: job.attemptsMade,
+          elapsedMs: summary.elapsedMs,
+        })}`);
         return result;
       } catch (error) {
         const attempts = job.attemptsMade + 1;
-        const terminal = error instanceof TranscriptionInputError ||
+        const retryable = isRetryableTranscriptionError(error);
+        const terminal = error instanceof UnrecoverableError || !retryable ||
           attempts >= (job.opts.attempts ?? 1);
         const safeMessage = error instanceof TranscriptionInputError || error instanceof TranscriptionServiceError
           ? error.message
@@ -99,11 +120,24 @@ async function startWorker() {
           })).catch((cleanupError) => {
             console.error("[Transcribe worker] Could not delete failed source:", cleanupError);
           });
+          const summary = mergeTranscriptionJobMetrics(job.progress, {
+            stageDurationsMs: {},
+            replicateCalls: 0,
+            elapsedMs: 0,
+          });
+          console.log(`[Transcribe worker] Job summary ${JSON.stringify({
+            jobId: job.id,
+            stageDurationsMs: summary.stageDurationsMs,
+            replicateCalls: summary.replicateCalls,
+            retryCount: job.attemptsMade,
+            elapsedMs: summary.elapsedMs,
+          })}`);
         }
 
-        if (error instanceof TranscriptionInputError) {
-          throw new UnrecoverableError(error.message);
+        if (error instanceof UnrecoverableError) {
+          throw error;
         }
+        if (!retryable) throw new UnrecoverableError(safeMessage);
         throw error;
       }
     },

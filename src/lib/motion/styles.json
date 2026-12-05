@@ -1,0 +1,26 @@
+{
+  "clean-minimal": {
+    "fontStack": "'Noto Sans Telugu', 'Noto Sans Devanagari', Inter, sans-serif",
+    "textColor": "#FFFFFF",
+    "accentColor": "#F5B544",
+    "stroke": {
+      "color": "rgba(0, 0, 0, 0.45)",
+      "width": 1
+    },
+    "shadow": {
+      "color": "rgba(0, 0, 0, 0.2)",
+      "x": 0,
+      "y": 2,
+      "blur": 6
+    },
+    "animation": {
+      "inDuration": 0.18,
+      "outDuration": 0.15,
+      "easing": "cubic-bezier(0.2, 0.8, 0.2, 1)"
+    },
+    "safeZone": {
+      "yMin": 0.1,
+      "yMax": 0.24
+    }
+  }
+}

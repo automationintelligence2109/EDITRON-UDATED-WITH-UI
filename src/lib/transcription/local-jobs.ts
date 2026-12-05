@@ -31,6 +31,14 @@ export function shouldUseLocalTranscriptionJobs(): boolean {
     (!process.env.DATABASE_URL || !process.env.REDIS_URL);
 }
 
+function assertLocalJobsAreAllowed(): void {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "In-memory transcription jobs are disabled in production; configure DATABASE_URL and REDIS_URL.",
+    );
+  }
+}
+
 function pruneJobs(now: number): void {
   for (const [jobId, job] of state.jobs) {
     if ((job.status === "SUCCEEDED" || job.status === "FAILED") && now - job.updatedAt > 60 * 60_000) {
@@ -51,6 +59,7 @@ function updateLocalJob(jobId: string, update: Partial<LocalTranscriptionJob>): 
 }
 
 export function enqueueLocalTranscription(jobData: TranscriptionJobData): void {
+  assertLocalJobsAreAllowed();
   pruneJobs(Date.now());
   state.jobs.set(jobData.jobId, {
     userId: jobData.userId,
@@ -103,6 +112,7 @@ export function getLocalTranscriptionJob(
   jobId: string,
   userId: string,
 ): LocalTranscriptionJob | null {
+  assertLocalJobsAreAllowed();
   const job = state.jobs.get(jobId);
   return job?.userId === userId ? job : null;
 }

@@ -1,0 +1,113 @@
+x-editron-environment: &editron-environment
+  NODE_ENV: production
+  DATABASE_URL: postgresql://${POSTGRES_USER:-editron}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-editron}?schema=public
+  REDIS_URL: redis://redis:6379
+  NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
+  NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-}
+  AUTH_ENABLED: ${AUTH_ENABLED:-false}
+  NEXT_PUBLIC_AUTH_ENABLED: ${NEXT_PUBLIC_AUTH_ENABLED:-false}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  R2_ENDPOINT: ${R2_ENDPOINT:?Set R2_ENDPOINT in .env}
+  R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID in .env}
+  R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY in .env}
+  R2_BUCKET_NAME: ${R2_BUCKET_NAME:?Set R2_BUCKET_NAME in .env}
+  REPLICATE_API_TOKEN: ${REPLICATE_API_TOKEN:?Set REPLICATE_API_TOKEN in .env}
+  REPLICATE_MODEL_VERSION: ${REPLICATE_MODEL_VERSION:?Set REPLICATE_MODEL_VERSION in .env}
+  EXPORT_RENDER_SECRET: ${EXPORT_RENDER_SECRET:?Set EXPORT_RENDER_SECRET in .env}
+  EXPORT_RENDER_URL: http://web:3000/export-render
+  EXPORT_BROWSER_PATH: ${EXPORT_BROWSER_PATH:-}
+  EXPORT_WORKER_CONCURRENCY: ${EXPORT_WORKER_CONCURRENCY:-1}
+  PYTHON_BIN: ${PYTHON_BIN:-python3}
+  FFMPEG_PATH: ${FFMPEG_PATH:-ffmpeg}
+  FFPROBE_PATH: ${FFPROBE_PATH:-ffprobe}
+  TRANSCRIPTION_WORKER_CONCURRENCY: ${TRANSCRIPTION_WORKER_CONCURRENCY:-1}
+  MAX_TRANSCRIPTIONS_PER_HOUR: ${MAX_TRANSCRIPTIONS_PER_HOUR:-5}
+  MOTION_GRAPHICS_MODEL: ${MOTION_GRAPHICS_MODEL:-openai/gpt-oss-20b}
+  PEXELS_API_KEY: ${PEXELS_API_KEY:-}
+  PIXABAY_API_KEY: ${PIXABAY_API_KEY:-}
+  GROQ_API_KEY: ${GROQ_API_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  DEEPFILTER_ENABLED: ${DEEPFILTER_ENABLED:-true}
+  DEEPFILTER_BIN: ${DEEPFILTER_BIN:-deep-filter}
+  DEEPFILTER_TIMEOUT_SECONDS: ${DEEPFILTER_TIMEOUT_SECONDS:-1200}
+  DEEPFILTER_MIX: ${DEEPFILTER_MIX:-0}
+  DEEPFILTER_ATTEN_LIM: ${DEEPFILTER_ATTEN_LIM:-100}
+  VOICE_ENHANCE: ${VOICE_ENHANCE:-true}
+  LOUDNORM: ${LOUDNORM:-true}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-editron}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-editron}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  web:
+    image: editron:local
+    build:
+      context: .
+      target: production
+      args:
+        NEXT_PUBLIC_AUTH_ENABLED: ${NEXT_PUBLIC_AUTH_ENABLED:-false}
+    environment:
+      <<: *editron-environment
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["sh", "-c", "npm run db:migrate:deploy && npm start"]
+    restart: unless-stopped
+
+  transcription-worker:
+    image: editron:local
+    environment:
+      <<: *editron-environment
+    command: ["npm", "run", "worker:transcribe"]
+    healthcheck:
+      disable: true
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
+  export-worker:
+    image: editron:local
+    environment:
+      <<: *editron-environment
+    command: ["npm", "run", "worker:export"]
+    healthcheck:
+      disable: true
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:

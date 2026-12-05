@@ -1,3 +1,5 @@
+import argparse
+import math
 import os
 import json
 import sys
@@ -29,9 +31,11 @@ from deps import check_ffmpeg
 def process_video(
     input_path: str,
     output_dir: str,
-    preset: str = "talk",
+    trim_preset: str = "natural",
+    language: str = "",
+    words_path: str | None = None,
     speed: float = 1.0,
-    brolls: list = None,
+    brolls: list | None = None,
 ):
     """Run the Cut Engine and return timings for every internal stage."""
 
@@ -108,15 +112,44 @@ def process_video(
         )
         mark(f"coarse silence detection finished ({len(silences_coarse)} silences)")
 
-        # 5. Build the cut plan
+        # 5. Load transcript words and build the cut plan
+        words = []
+        if words_path:
+            with open(words_path, "r", encoding="utf-8") as words_file:
+                raw_words = json.load(words_file)
+            if not isinstance(raw_words, list):
+                raise ValueError("Transcript words must be a JSON array.")
+            for item in raw_words:
+                if not isinstance(item, dict):
+                    raise ValueError("Each transcript word must be an object.")
+                word = item.get("word")
+                start = item.get("start")
+                end = item.get("end")
+                if (
+                    not isinstance(word, str)
+                    or not word.strip()
+                    or not isinstance(start, (int, float))
+                    or not isinstance(end, (int, float))
+                    or not math.isfinite(start)
+                    or not math.isfinite(end)
+                    or start < 0
+                    or end < start
+                ):
+                    raise ValueError("Transcript words need a word, valid start, and valid end.")
+                words.append({
+                    "word": word,
+                    "startTime": float(start),
+                    "endTime": float(end),
+                })
+
         cut_plan = build_plan(
             source=input_path,
             duration=duration,
-            words=[],
+            words=words,
             silences_coarse=silences_coarse,
             silences_fine=silences_fine,
-            language="en",
-            cut_fillers=False,
+            language=language,
+            preset=trim_preset,
         )
         mark("cut plan finished")
 
@@ -178,21 +211,28 @@ def process_video(
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
-        print("Usage: python bridge.py <input_path> <output_dir>")
-        sys.exit(1)
-
+    parser = argparse.ArgumentParser()
+    parser.add_argument("input_path")
+    parser.add_argument("output_dir")
+    parser.add_argument("brolls_json", nargs="?")
+    parser.add_argument("--words", dest="words_path")
+    parser.add_argument("--preset", choices=("off", "natural", "tight"), default="natural")
+    parser.add_argument("--language", default="")
+    args = parser.parse_args()
     brolls_data = None
 
-    if len(sys.argv) > 3:
+    if args.brolls_json:
         try:
-            brolls_data = json.loads(sys.argv[3])
+            brolls_data = json.loads(args.brolls_json)
         except Exception:
             brolls_data = None
 
     result = process_video(
-        sys.argv[1],
-        sys.argv[2],
+        args.input_path,
+        args.output_dir,
+        trim_preset=args.preset,
+        language=args.language,
+        words_path=args.words_path,
         brolls=brolls_data,
     )
 

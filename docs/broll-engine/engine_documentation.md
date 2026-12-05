@@ -73,8 +73,4 @@ As part of the senior engineering overhaul, the following critical updates were 
 ---
 
 ## 5. Developer Quick-Start
-To test the engine:
-1. Ensure `PEXELS_API_KEY` and `PIXABAY_API_KEY` are in `.env`.
-2. Run the `whisper-service` for transcription.
-3. Execute the pipeline: `python render_pipeline.py <video_path> <style_id>`.
-4. Check the output at `output_final.mp4`.
+For the supported application pipeline, configure `.env.example` and run `docker compose up --build`. See [PIPELINE.md](../PIPELINE.md) for the upload, transcription, editing, export, storage, and troubleshooting flows. The standalone command sequence in this historical engine guide is not used by the app.

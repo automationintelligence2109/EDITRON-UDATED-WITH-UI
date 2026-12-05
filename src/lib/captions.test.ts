@@ -31,6 +31,35 @@ test("uses Whisper word timestamps and falls back to even timing for older capti
   ]);
 });
 
+test("keeps word timings aligned when a standalone auto-emoji is added", () => {
+  const caption: CaptionSegment = {
+    ...segment,
+    text: "money 💰 matters",
+    words: [
+      { word: "money", start: 1, end: 1.4 },
+      { word: "matters", start: 1.4, end: 2 },
+    ],
+  };
+
+  assert.deepEqual(getCaptionWords(caption), [
+    { word: "money 💰", start: 1, end: 1.4 },
+    { word: "matters", start: 1.4, end: 2 },
+  ]);
+});
+
+test("keeps other real word timings when a word has zero duration", () => {
+  const caption: CaptionSegment = {
+    ...segment,
+    text: "I mean",
+    words: [
+      { word: "I", start: 1, end: 1 },
+      { word: "mean", start: 1, end: 1.4 },
+    ],
+  };
+
+  assert.deepEqual(getCaptionWords(caption), caption.words);
+});
+
 test("finds the active word at word boundaries", () => {
   const words = getCaptionWords(segment);
   assert.equal(getActiveWordIndex(words, 1.79), 0);

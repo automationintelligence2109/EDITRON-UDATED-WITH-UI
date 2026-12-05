@@ -297,16 +297,34 @@ export function getCaptionWords(segment: CaptionSegment): WordTimestamp[] {
 
   const timedWords = segment.words;
   if (
-    timedWords?.length === displayWords.length &&
+    timedWords?.length &&
     timedWords.every(
-      (word) => Number.isFinite(word.start) && Number.isFinite(word.end) && word.end > word.start,
+      (word) => Number.isFinite(word.start) && Number.isFinite(word.end) && word.end >= word.start,
     )
   ) {
-    return displayWords.map((word, index) => ({
-      word,
-      start: timedWords[index].start,
-      end: timedWords[index].end,
-    }));
+    if (timedWords.length === displayWords.length) {
+      return displayWords.map((word, index) => ({
+        word,
+        start: timedWords[index].start,
+        end: timedWords[index].end,
+      }));
+    }
+
+    const emojiAlignedWords: string[] = [];
+    for (const word of displayWords) {
+      if (/\p{Extended_Pictographic}/u.test(word) && emojiAlignedWords.length > 0) {
+        emojiAlignedWords[emojiAlignedWords.length - 1] += ` ${word}`;
+      } else {
+        emojiAlignedWords.push(word);
+      }
+    }
+    if (emojiAlignedWords.length === timedWords.length) {
+      return emojiAlignedWords.map((word, index) => ({
+        word,
+        start: timedWords[index].start,
+        end: timedWords[index].end,
+      }));
+    }
   }
 
   const duration = Math.max(0, segment.end - segment.start);

@@ -22,12 +22,20 @@ enum TranscriptionJobStatus {
   FAILED
 }
 
+enum ExportJobStatus {
+  QUEUED
+  PROCESSING
+  SUCCEEDED
+  FAILED
+}
+
 model User {
   id        String   @id @default(cuid())
   email     String   @unique
   name      String?
   projects  Project[]
   jobs      TranscriptionJob[]
+  exports   ExportJob[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -66,12 +74,23 @@ model TranscriptionJob {
   @@index([status, createdAt])
 }
 
-model Post {
-  id        String   @id @default(cuid())
-  title     String
-  content   String?
-  published Boolean  @default(false)
-  authorId  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+model ExportJob {
+  id         String         @id @default(cuid())
+  userId     String
+  sourceKey  String
+  payload    String
+  quality    String
+  durationSeconds Float
+  status     ExportJobStatus @default(QUEUED)
+  stage      String          @default("queued")
+  progress   Int             @default(0)
+  attempts   Int             @default(0)
+  outputKey  String?
+  error      String?
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
 }

@@ -10,6 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "@/hooks/use-toast";
+import type { TrimPreset } from "@/lib/transcription/types";
 import {
   Select,
   SelectContent,
@@ -44,21 +45,14 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { getFontFamily } from "@/lib/languages";
 import {
   DEFAULT_STYLE,
   CINEMATIC_PRESETS,
   downloadFile,
   formatClock,
-  getActiveWordIndex,
-  getCaptionWordRenderState,
-  getCaptionWords,
-  getCaptionPositionBase,
-  getEaseOutProgress,
   generateSRT,
   generateTXT,
   generateVTT,
-  layoutCaptionWords,
   type CaptionSegment,
   type CaptionStyle,
 } from "@/lib/captions";
@@ -67,17 +61,13 @@ import { ProcessingOrb } from "./processing-orb";
 import { StylePanel } from "./style-panel";
 import { SegmentCard } from "./segment-card";
 import {
-  activeBrollAt,
   fetchBrollSuggestions,
-  isBrollImage,
   limitBrollWindows,
   type BRollClip,
   buildBrollWindows,
 } from "@/lib/broll";
 import {
-  activeBrollTransitionAt,
   assignBrollTransitions,
-  BROLL_TRANSITIONS,
   cycleBrollTransitions,
 } from "@/lib/broll-transitions";
 import { createProject, getProject, updateProject } from "@/lib/recent-projects";
@@ -85,8 +75,7 @@ import type { ProjectSnapshot } from "@/lib/project-state";
 import { LiquidMetalButton } from "./liquid-metal-button";
 import { cn } from "@/lib/utils";
 import { applyAutoEmojis } from "@/lib/emojis";
-import { getExportDimensions, type ExportQuality } from "@/lib/export-dimensions";
-import { RecordingError, supportedRecordingTypes } from "@/lib/export-recording";
+import type { ExportQuality } from "@/lib/export-dimensions";
 import { isInterruptedPlayback } from "@/lib/media-playback";
 import { hasUnsavedWorkspaceWork } from "@/lib/workspace-session";
 import { brollBelongsToSegment, regroupCaptions } from "@/lib/caption-regroup";
@@ -94,6 +83,7 @@ import {
   type MotionGraphic,
   type MotionIntensity,
 } from "@/lib/motion-graphics";
+import { exportQueuedSchema, exportStatusSchema } from "@/lib/export/types";
 
 type Stage = "idle" | "uploading" | "queued" | "transcribing" | "timing" | "done" | "error";
 
@@ -157,6 +147,7 @@ export function CaptionStudio({
   const [stage, setStage] = useState<Stage>("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [segments, setSegments] = useState<CaptionSegment[]>([]);
+  const [timingSource, setTimingSource] = useState<"word" | "estimated" | null>(null);
   const [style, setStyle] = useState<CaptionStyle>(DEFAULT_STYLE);
   const [brolls, setBrolls] = useState<BRollClip[]>([]);
   const [brollTransitionsEnabled, setBrollTransitionsEnabled] = useState(true);
@@ -332,11 +323,13 @@ export function CaptionStudio({
 
   const [wordsPerCaption, setWordsPerCaption] = useState(5);
   const [wordsPerCaptionInput, setWordsPerCaptionInput] = useState("5");
+  const [trimPreset, setTrimPreset] = useState<TrimPreset>("natural");
   const [pendingBrollOperations, setPendingBrollOperations] = useState(0);
   const [isExportingVideo, setIsExportingVideo] = useState(false);
   const [exportQuality, setExportQuality] = useState<ExportQuality>("1080p");
   const [exportProgress, setExportProgress] = useState(0);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const [exportDownloadUrl, setExportDownloadUrl] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
@@ -501,6 +494,7 @@ export function CaptionStudio({
       setBrollTransitionsEnabled(true);
       setStyle(DEFAULT_STYLE);
       setSegments([]);
+      setTimingSource(null);
       setBrolls([]);
       setMotionGraphics([]);
       setMotionSource(null);
@@ -514,6 +508,7 @@ export function CaptionStudio({
       setStage("idle");
       setErrorMsg(null);
       setExportMsg(null);
+      setExportDownloadUrl(null);
       setExportProgress(0);
       setAspectRatio(16 / 9);
     },
@@ -546,6 +541,7 @@ export function CaptionStudio({
         setSourceName(snapshot.sourceName);
         setIsAudio(snapshot.isAudio);
         setSegments(snapshot.segments);
+        setTimingSource(null);
         setStyle(snapshot.style);
         setBrolls(
           cycleBrollTransitions(
@@ -636,6 +632,7 @@ export function CaptionStudio({
       const fd = new FormData();
       fd.append("file", file);
       fd.append("words_per_caption", String(wordsPerCaption));
+      fd.append("trim_preset", trimPreset);
 
       const enqueueResponse = await fetch("/api/transcribe", {
         method: "POST",
@@ -710,6 +707,11 @@ export function CaptionStudio({
       }
 
       setSegments(rawSegs);
+      setTimingSource(
+        data.timingSource === "word" || data.timingSource === "estimated"
+          ? data.timingSource
+          : null,
+      );
       setMotionGraphics(
         Array.isArray(data.motionGraphics)
           ? data.motionGraphics
@@ -1022,560 +1024,60 @@ export function CaptionStudio({
     downloadFile("editron-transcript.txt", generateTXT(segments), "text/plain");
   };
 
-  const exportVideo = async (attempt = 0): Promise<void> => {
-    const previewVideo = videoRef.current;
-    if (!previewVideo || !segments.length || !videoUrl || isAudio) return;
+  const exportVideo = async (): Promise<void> => {
+    if (!segments.length || !videoUrl || !sourceKey || isAudio || duration <= 0) return;
 
     setIsExportingVideo(true);
     setExportProgress(0);
-    setExportMsg("Getting your video ready…");
-
-    let video = previewVideo;
-    const wasMuted = video.muted;
-    let combinedStream: MediaStream | null = null;
-    let sourceStream: MediaStream | null = null;
-    let recorder: MediaRecorder | null = null;
-    let animationFrame = 0;
-    const brollEls = new Map<string, HTMLVideoElement>();
-    const brollImageEls = new Map<string, HTMLImageElement>();
-    const transitionEls = new Map<string, HTMLVideoElement>();
-    let retry = false;
-    let candidateCount = 0;
+    setExportDownloadUrl(null);
+    setExportMsg("Queueing your export?");
 
     try {
-      if (sourceKey) {
-        video = document.createElement("video");
-        video.preload = "auto";
-        video.playsInline = true;
-        video.src = `/api/media?${new URLSearchParams({ key: sourceKey })}`;
-        video.load();
-      } else if (new URL(videoUrl, window.location.href).origin !== window.location.origin) {
-        video = document.createElement("video");
-        video.crossOrigin = "anonymous";
-        video.preload = "auto";
-        video.playsInline = true;
-        video.src = videoUrl;
-        video.load();
-      }
-      const exportFontFaces = [
-        `500 ${style.fontSize}px "Plus Jakarta Sans"`,
-        `italic 400 ${style.fontSize}px "Instrument Serif"`,
-        `600 ${style.fontSize}px "Inter"`,
-        `500 ${style.fontSize}px "Space Grotesk"`,
-        `700 ${style.fontSize}px "Outfit"`,
-        `600 ${style.fontSize}px "Syne"`,
-        `${style.fontWeight ?? (style.bold ? 800 : 500)} ${style.fontSize}px ${getFontFamily(style.fontFamily)}`,
-      ];
-      if (style.activeWordFontFamily) {
-        exportFontFaces.push(
-          `${style.activeWordFontStyle ?? "italic"} ${style.activeWordFontWeight ?? 400} ${style.fontSize}px ${getFontFamily(style.activeWordFontFamily)}`,
-        );
-      }
-      await Promise.all(exportFontFaces.map((fontFace) => document.fonts.load(fontFace)));
-      await document.fonts.ready;
-
-      if (!video.videoWidth || !video.videoHeight) {
-        if (video.error) {
-          throw new Error("Video failed to load for export. Check the media server's CORS settings.");
-        }
-        await new Promise<void>((resolve, reject) => {
-          const timeout = setTimeout(() => {
-            cleanup();
-            reject(new Error("Video metadata timeout"));
-          }, 10_000);
-          const cleanup = () => {
-            clearTimeout(timeout);
-            video.removeEventListener("loadedmetadata", onLoad);
-            video.removeEventListener("error", onError);
-          };
-          const onLoad = () => { cleanup(); resolve(); };
-          const onError = () => {
-            cleanup();
-            reject(new Error("Video failed to load for export. Check the media server's CORS settings."));
-          };
-          video.addEventListener("loadedmetadata", onLoad);
-          video.addEventListener("error", onError);
-        });
-      }
-
-      const vw = video.videoWidth;
-      const vh = video.videoHeight;
-      const { width: cw, height: ch } = getExportDimensions(vw, vh, exportQuality);
-      if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-        await new Promise<void>((resolve, reject) => {
-          const timeout = setTimeout(() => {
-            cleanup();
-            reject(new Error("Timed out while loading video frames."));
-          }, 10_000);
-          const cleanup = () => {
-            clearTimeout(timeout);
-            video.removeEventListener("loadeddata", onLoad);
-            video.removeEventListener("error", onError);
-          };
-          const onLoad = () => { cleanup(); resolve(); };
-          const onError = () => { cleanup(); reject(new Error("Could not load video frames.")); };
-          video.addEventListener("loadeddata", onLoad);
-          video.addEventListener("error", onError);
-        });
-      }
-
-      const canvas = document.createElement("canvas");
-      canvas.width = cw;
-      canvas.height = ch;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("Canvas not supported");
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-
-      video.pause();
-      if (video.currentTime !== 0) {
-        await new Promise<void>((resolve, reject) => {
-          const timeout = setTimeout(() => {
-            cleanup();
-            reject(new Error("Timed out while seeking to the start of the video."));
-          }, 10_000);
-          const cleanup = () => {
-            clearTimeout(timeout);
-            video.removeEventListener("seeked", onSeeked);
-            video.removeEventListener("error", onError);
-          };
-          const onSeeked = () => { cleanup(); resolve(); };
-          const onError = () => { cleanup(); reject(new Error("Could not seek to the start of the video.")); };
-          video.addEventListener("seeked", onSeeked);
-          video.addEventListener("error", onError);
-          video.currentTime = 0;
-        });
-      }
-      video.muted = true;
-      ctx.drawImage(video, 0, 0, cw, ch);
-      try {
-        ctx.getImageData(0, 0, 1, 1);
-      } catch {
-        throw new Error("This video cannot be exported because its source does not allow canvas access.");
-      }
-
-      combinedStream = canvas.captureStream(30);
-      try {
-        const videoEl = video as HTMLVideoElement & {
-          captureStream?: () => MediaStream;
-          mozCaptureStream?: () => MediaStream;
-        };
-        sourceStream = videoEl.captureStream?.() || videoEl.mozCaptureStream?.() || null;
-        if (sourceStream) {
-          const audioTracks = sourceStream.getAudioTracks();
-          if (audioTracks.length > 0) {
-            for (const track of audioTracks) combinedStream.addTrack(track);
-          } else {
-            toast({
-              title: "Audio may be missing",
-              description: "The browser did not provide an audio track for this export.",
-              variant: "destructive",
-            });
-          }
-        } else {
-          throw new Error("This browser cannot capture the video audio.");
-        }
-      } catch (error) {
-        console.error("[exportVideo] Audio capture failed", error);
-        throw new Error("This browser cannot capture the video audio. Try another browser.");
-      }
-
-      if (typeof MediaRecorder === "undefined") {
-        throw new Error("This browser does not support video recording.");
-      }
-      const mimeCandidates = supportedRecordingTypes(
-        (type) => MediaRecorder.isTypeSupported(type),
-        combinedStream.getAudioTracks().length > 0,
-      );
-      candidateCount = mimeCandidates.length;
-      const mimeType = mimeCandidates[attempt];
-      if (!mimeType) throw new Error("This browser does not support video recording.");
-
-      try {
-        recorder = new MediaRecorder(combinedStream, {
-          mimeType,
-          videoBitsPerSecond:
-            exportQuality === "4k" ? 40_000_000 : exportQuality === "1080p" ? 14_000_000 : exportQuality === "720p" ? 8_000_000 : 3_500_000,
-          audioBitsPerSecond: 192_000,
-        });
-      } catch (error) {
-        throw new RecordingError(`Could not initialize ${mimeType}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-
-      const chunks: Blob[] = [];
-      let recordingError: Error | null = null;
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data);
-      };
-      recorder.onerror = (event) => {
-        const detail = "error" in event && event.error instanceof Error
-          ? event.error.message : "The encoder could not record this video.";
-        recordingError = new RecordingError(`${mimeType}: ${detail}`);
-      };
-
-      const done = new Promise<Blob>((resolve) => {
-        recorder!.onstop = () => resolve(new Blob(chunks, { type: recorder!.mimeType || mimeType }));
+      const enqueueResponse = await fetch("/api/exports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sourceKey,
+          quality: exportQuality,
+          durationSeconds: duration,
+          snapshot: projectSnapshot,
+        }),
       });
-
-      const totalDuration = video.duration;
-      if (!Number.isFinite(totalDuration) || totalDuration <= 0) {
-        throw new Error("Cannot export a video without a valid duration.");
+      const queued = exportQueuedSchema.safeParse(await enqueueResponse.json());
+      if (!enqueueResponse.ok || !queued.success) {
+        throw new Error("Could not queue this export. Check the service configuration and try again.");
       }
 
-      const fontFamilyCss = getFontFamily(style.fontFamily);
-      const fontWeight = String(style.fontWeight ?? (style.bold ? 800 : 500));
-      const fontStyle = style.italic ? "italic" : "normal";
+      setExportMsg("Waiting for an export worker?");
+      while (true) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 1_000));
+        const statusResponse = await fetch(`/api/exports/${queued.data.jobId}`, { cache: "no-store" });
+        if (!statusResponse.ok) throw new Error("Could not check export progress.");
+        const parsedStatus = exportStatusSchema.safeParse(await statusResponse.json());
+        if (!parsedStatus.success) throw new Error("The export worker returned an invalid status.");
 
-      let transitionLoadFailed = false;
-      let lastActiveBrollId: string | null = null;
-      let lastActiveTransitionKey: string | null = null;
-      let lastActiveTransitionAssetId: string | null = null;
-      const verifiedCanvasSources = new Set<string>();
-      if (brolls.length) {
-        setExportMsg("Getting your video ready…");
-        await Promise.all(
-          brolls.map(
-            (b) => {
-              if (isBrollImage(b)) {
-                return new Promise<void>((resolve, reject) => {
-                  if (brollImageEls.has(b.previewUrl)) return resolve();
-                  const image = document.createElement("img");
-                  image.crossOrigin = "anonymous";
-                  const timeout = setTimeout(() => reject(new Error("Timed out loading a B-roll image.")), 15_000);
-                  image.addEventListener("load", () => {
-                    clearTimeout(timeout);
-                    resolve();
-                  }, { once: true });
-                  image.addEventListener("error", () => {
-                    clearTimeout(timeout);
-                    reject(new Error("Could not load a B-roll image for export."));
-                  }, { once: true });
-                  brollImageEls.set(b.previewUrl, image);
-                  image.src = b.sourceKey
-                    ? `/api/media?${new URLSearchParams({ key: b.sourceKey })}`
-                    : b.previewUrl;
-                });
-              }
-              return new Promise<void>((resolve, reject) => {
-                if (brollEls.has(b.previewUrl)) return resolve();
-                const el = document.createElement("video");
-                el.crossOrigin = "anonymous";
-                el.src = b.sourceKey
-                  ? `/api/media?${new URLSearchParams({ key: b.sourceKey })}`
-                  : b.previewUrl;
-                el.muted = true;
-                el.loop = false;
-                el.playsInline = true;
-                el.preload = "auto";
-                const timeout = setTimeout(() => reject(new Error("Timed out loading a B-roll video.")), 15_000);
-                el.addEventListener("loadeddata", () => {
-                  clearTimeout(timeout);
-                  resolve();
-                }, { once: true });
-                el.addEventListener("error", () => {
-                  clearTimeout(timeout);
-                  reject(new Error("Could not load a B-roll video for export."));
-                }, { once: true });
-                brollEls.set(b.previewUrl, el);
-                el.load();
-              });
-            }
-          )
-        );
-
-        if (brollTransitionsEnabled) {
-          const transitionIds = new Set(
-            brolls.flatMap((clip) => {
-              const assigned = assignBrollTransitions(clip);
-              return [assigned.transitionIn, assigned.transitionOut].filter(
-                (id): id is string => !!id
-              );
-            })
-          );
-          await Promise.all(
-            [...transitionIds].map(
-              (id) =>
-                new Promise<void>((resolve) => {
-                  const asset = BROLL_TRANSITIONS.find((item) => item.id === id);
-                  if (!asset) {
-                    transitionLoadFailed = true;
-                    return resolve();
-                  }
-                  if (transitionEls.has(id)) return resolve();
-                  const el = document.createElement("video");
-                  el.crossOrigin = "anonymous";
-                  el.src = asset.src;
-                  el.muted = true;
-                  el.playsInline = true;
-                  el.preload = "auto";
-                  let settled = false;
-                  const done = (failed = false) => {
-                    if (settled) return;
-                    settled = true;
-                    if (failed) transitionLoadFailed = true;
-                    clearTimeout(timeout);
-                    resolve();
-                  };
-                  const timeout = setTimeout(() => done(true), 4000);
-                  el.addEventListener("loadeddata", () => done(), { once: true });
-                  el.addEventListener("error", () => done(true), { once: true });
-                  transitionEls.set(id, el);
-                  el.load();
-                })
-            )
-          );
-          if (transitionLoadFailed) {
-            toast({
-              title: "Some transitions could not be loaded",
-              description: "The video will export, but missing transition effects will be skipped.",
-              variant: "destructive",
-            });
-          }
+        const status = parsedStatus.data;
+        setExportProgress(status.progress);
+        if (status.status === "FAILED") {
+          throw new Error(status.error || "Video export failed. Please try again.");
         }
-      }
-
-      setExportMsg("Exporting your video…");
-
-      try {
-        recorder.start(100);
-      } catch (error) {
-        throw new RecordingError(`Could not start ${mimeType}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      await video.play();
-
-      const renderFrame = () => {
-        if (video.paused || video.ended) {
-          if (!recordingError && !video.ended && video.currentTime < totalDuration - 0.1) {
-            recordingError = new Error("Export stopped before the end of the video.");
-          }
-          finishExport();
+        if (status.status === "SUCCEEDED") {
+          if (!status.downloadUrl) throw new Error("The completed MP4 is not available for download.");
+          setExportDownloadUrl(status.downloadUrl);
+          setExportMsg("Your MP4 is ready to download.");
           return;
         }
-        const t = video.currentTime;
-
-        const activeTransition = !brollTransitionsEnabled
-          ? null
-          : activeBrollTransitionAt(brolls, t, totalDuration);
-        const activeBroll = activeBrollAt(brolls, t);
-        const brollEl = activeBroll && !isBrollImage(activeBroll)
-          ? brollEls.get(activeBroll.previewUrl)
-          : undefined;
-        const brollImage = activeBroll && isBrollImage(activeBroll)
-          ? brollImageEls.get(activeBroll.previewUrl)
-          : undefined;
-        const transitionEl = activeTransition
-          ? transitionEls.get(activeTransition.asset.id)
-          : undefined;
-
-        if (activeBroll?.id !== lastActiveBrollId) {
-          if (lastActiveBrollId) {
-            const prevBroll = brolls.find((b) => b.id === lastActiveBrollId);
-            const prevEl = prevBroll ? brollEls.get(prevBroll.previewUrl) : undefined;
-            prevEl?.pause();
-          }
-          if (brollEl) {
-            brollEl.currentTime = activeBroll?.trimStart ?? 0;
-            brollEl.play().catch((error: unknown) => {
-              if (isInterruptedPlayback(error, brollEl)) return;
-              console.error("[exportVideo] B-roll playback failed", error);
-            });
-          }
-          lastActiveBrollId = activeBroll?.id ?? null;
-        }
-
-        if (brollEl && activeBroll) {
-          const trimStart = activeBroll.trimStart ?? 0;
-          const trimEnd = activeBroll.trimEnd ?? brollEl.duration;
-          if (brollEl.ended || (Number.isFinite(trimEnd) && brollEl.currentTime >= trimEnd)) {
-            brollEl.currentTime = trimStart;
-            if (brollEl.ended) {
-              brollEl.play().catch((error: unknown) => {
-                if (isInterruptedPlayback(error, brollEl)) return;
-                console.error("[exportVideo] B-roll loop playback failed", error);
-              });
-            }
-          }
-        }
-
-        if (activeTransition?.key !== lastActiveTransitionKey) {
-          if (lastActiveTransitionAssetId) {
-            transitionEls.get(lastActiveTransitionAssetId)?.pause();
-          }
-          if (activeTransition && transitionEl) {
-            transitionEl.currentTime = Math.min(
-              activeTransition.progress * activeTransition.asset.duration,
-              Math.max(0, activeTransition.asset.duration - 0.001)
-            );
-            transitionEl.playbackRate =
-              activeTransition.asset.duration / (activeTransition.end - activeTransition.start);
-            transitionEl.play().catch((error: unknown) => {
-              if (isInterruptedPlayback(error, transitionEl)) return;
-              console.error("[exportVideo] Transition playback failed", error);
-            });
-          }
-          lastActiveTransitionKey = activeTransition?.key ?? null;
-          lastActiveTransitionAssetId = activeTransition?.asset.id ?? null;
-        }
-
-        let canvasSource: string | null = null;
-        if (brollImage && brollImage.complete && brollImage.naturalWidth > 0) {
-          drawCover(ctx, brollImage, brollImage.naturalWidth, brollImage.naturalHeight, cw, ch);
-          canvasSource = activeBroll?.previewUrl ?? null;
-        } else if (brollEl && brollEl.readyState >= 2) {
-          drawCover(ctx, brollEl, brollEl.videoWidth, brollEl.videoHeight, cw, ch);
-          canvasSource = activeBroll?.previewUrl ?? null;
-        } else {
-          drawCover(ctx, video, vw, vh, cw, ch);
-        }
-        if (canvasSource && !verifiedCanvasSources.has(canvasSource)) {
-          try {
-            ctx.getImageData(0, 0, 1, 1);
-          } catch {
-            throw new Error("A B-roll source blocks canvas access. Check its CORS settings.");
-          }
-          verifiedCanvasSources.add(canvasSource);
-        }
-
-        if (activeTransition && transitionEl && transitionEl.readyState >= 2) {
-          ctx.save();
-          ctx.globalCompositeOperation = "screen";
-          drawCover(
-            ctx,
-            transitionEl,
-            transitionEl.videoWidth,
-            transitionEl.videoHeight,
-            cw,
-            ch
-          );
-          ctx.restore();
-          const transitionSource = activeTransition.asset.src;
-          if (!verifiedCanvasSources.has(transitionSource)) {
-            try {
-              ctx.getImageData(0, 0, 1, 1);
-            } catch {
-              throw new Error("A transition blocks canvas access. Check its CORS settings.");
-            }
-            verifiedCanvasSources.add(transitionSource);
-          }
-        }
-
-        const seg = segments.find((s) => !s.hidden && t >= s.start && t < s.end);
-        if (seg) {
-          drawCaption(ctx, seg, cw, ch, style, fontFamilyCss, fontWeight, fontStyle, t, previewVideo);
-        }
-        // Motion graphics are switched off for now, so they are not burned into exports either.
-
-        setExportProgress(Math.min(100, Math.round((t / totalDuration) * 100)));
-
-        if (t < totalDuration) {
-          animationFrame = requestAnimationFrame(renderSafely);
-        } else {
-          finishExport();
-        }
-      };
-
-      const finishExport = () => {
-        if (recorder && recorder.state !== "inactive") {
-          recorder.stop();
-        }
-      };
-
-      const renderSafely = () => {
-        try {
-          renderFrame();
-        } catch (error) {
-          recordingError = error instanceof Error ? error : new Error("Could not render the video.");
-          finishExport();
-        }
-      };
-      renderSafely();
-
-      const blob = await done;
-      if (recordingError) throw recordingError;
-      if (blob.size === 0) throw new RecordingError(`${mimeType}: The browser produced an empty video.`);
-      const actualType = blob.type.toLowerCase();
-      const fileExt = actualType.startsWith("video/mp4") ? "mp4"
-        : actualType.startsWith("video/webm") ? "webm" : null;
-      if (!fileExt) throw new Error("The browser produced an unsupported video format.");
-
-      setExportMsg("Finishing up…");
-      setExportProgress(100);
-
-      const url = URL.createObjectURL(blob);
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const check = document.createElement("video");
-          const timeout = setTimeout(() => finish(new Error("Timed out while checking the exported video.")), 10_000);
-          const finish = (error?: Error) => {
-            clearTimeout(timeout);
-            check.onloadedmetadata = null;
-            check.onerror = null;
-            check.removeAttribute("src");
-            check.load();
-            if (error) reject(error);
-            else resolve();
-          };
-          check.onloadedmetadata = () => {
-            if (!check.videoWidth || !check.videoHeight) {
-              finish(new Error("The exported file does not contain a playable video."));
-            } else {
-              finish();
-            }
-          };
-          check.onerror = () => finish(new Error("The exported video could not be opened."));
-          check.preload = "metadata";
-          check.src = url;
-        });
-      } catch (error) {
-        URL.revokeObjectURL(url);
-        throw new RecordingError(`${mimeType}: ${error instanceof Error ? error.message : "The exported video could not be verified."}`);
+        setExportMsg(status.stage === "preparing" ? "Preparing export media?"
+          : status.stage === "rendering" ? "Rendering captions and B-roll?"
+            : status.stage === "finalizing" ? "Finishing your MP4?"
+              : "Waiting for an export worker?");
       }
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `editron-captioned-video.${fileExt}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      if (fileExt === "webm") {
-        toast({
-          title: "Exported as WebM",
-          description: "Your browser could not record MP4. Use a player that supports WebM.",
-        });
-      }
-
-      setExportMsg("Your download has started.");
-      setIsExportingVideo(false);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Video export failed";
-      if (err instanceof RecordingError && attempt + 1 < candidateCount) {
-        console.warn("[exportVideo] Encoder failed; trying another format:", msg);
-        setExportMsg("Still working on it…");
-        retry = true;
-      } else {
-        console.error("[exportVideo]", msg);
-        setExportMsg("Export failed. Please try again, or use Chrome on a laptop or desktop.");
-        setIsExportingVideo(false);
-      }
+    } catch (error) {
+      console.error("[CaptionStudio] Server export failed:", error);
+      setExportMsg(error instanceof Error ? `Export failed. ${error.message}` : "Export failed. Please try again.");
     } finally {
-      cancelAnimationFrame(animationFrame);
-      if (recorder && recorder.state !== "inactive") recorder.stop();
-      combinedStream?.getTracks().forEach((track) => track.stop());
-      sourceStream?.getTracks().forEach((track) => track.stop());
-      video.pause();
-      video.muted = wasMuted;
-      if (video !== previewVideo) video.removeAttribute("src");
-      brollEls.forEach((el) => {
-        el.pause();
-        el.src = "";
-      });
-      brollImageEls.forEach((image) => { image.src = ""; });
-      transitionEls.forEach((el) => {
-        el.pause();
-        el.src = "";
-      });
+      setIsExportingVideo(false);
     }
-    if (retry) await exportVideo(attempt + 1);
   };
 
   const updateStyle = (patch: Partial<CaptionStyle>) => {
@@ -1620,7 +1122,8 @@ export function CaptionStudio({
 
   const isProcessing = stage === "uploading" || stage === "queued" ||
     stage === "transcribing" || stage === "timing";
-  const canExport = segments.length > 0 && !isAudio && !!videoUrl && !isProcessing;
+  const canExport = segments.length > 0 && !isAudio && !!videoUrl && !!sourceKey &&
+    duration > 0 && !isProcessing;
   const activeIdx = segments.findIndex((s) => currentTime >= s.start && currentTime < s.end);
 
   const changeWordsPerCaption = (value: number) => {
@@ -1632,295 +1135,6 @@ export function CaptionStudio({
     }
     setWordsPerCaption(value);
   };
-
-  function drawCover(ctx: CanvasRenderingContext2D, el: CanvasImageSource, vw: number, vh: number, cw: number, ch: number) {
-    const scale = Math.max(cw / vw, ch / vh);
-    const x = (cw - vw * scale) / 2;
-    const y = (ch - vh * scale) / 2;
-    ctx.drawImage(el, x, y, vw * scale, vh * scale);
-  }
-  function drawMotionGraphics(
-    ctx: CanvasRenderingContext2D,
-    elements: MotionGraphic[],
-    cw: number,
-    ch: number,
-    time: number,
-  ) {
-    for (const element of elements) {
-      if (!element.text || time < element.start || time >= element.end) continue;
-
-      const progress = Math.max(
-        0,
-        Math.min(1, (time - element.start) / (element.end - element.start)),
-      );
-      const fade = progress > 0.82 ? 1 - ((progress - 0.82) / 0.18) : 1;
-      const reveal = progress < 0.15 ? 8 - progress * 53 : 0;
-      const fontSize = Math.round(ch * (element.type === "keyword-highlight" ? 0.055 : 0.034));
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, fade);
-      ctx.font = `800 ${fontSize}px ${getFontFamily(style.fontFamily)}`;
-      ctx.textBaseline = "middle";
-
-      let centerX = cw / 2;
-      if (element.position.includes("left")) centerX = cw * 0.06;
-      if (element.position.includes("right")) centerX = cw * 0.94;
-      let centerY = ch / 2;
-      if (element.position.includes("top")) centerY = ch * 0.12;
-      if (element.position.includes("bottom")) centerY = ch * 0.82;
-      centerY += reveal * (ch / 1080);
-
-      const maxWidth = cw * 0.78;
-      const words = element.text.split(/\s+/).filter(Boolean);
-      let line = "";
-      const lines: string[] = [];
-      for (const word of words) {
-        const test = line ? `${line} ${word}` : word;
-        if (ctx.measureText(test).width > maxWidth && line) {
-          lines.push(line);
-          line = word;
-        } else {
-          line = test;
-        }
-      }
-      if (line) lines.push(line);
-
-      const lineHeight = fontSize * 1.15;
-      const boxHeight = lines.length * lineHeight + fontSize * 0.45;
-      const boxWidth = Math.min(
-        maxWidth,
-        Math.max(...lines.map((lineText) => ctx.measureText(lineText).width)) + fontSize,
-      );
-      const boxX =
-        element.position.includes("left")
-          ? centerX
-          : element.position.includes("right")
-            ? centerX - boxWidth
-            : centerX - boxWidth / 2;
-      const boxY = centerY - boxHeight / 2;
-
-      if (element.type === "keyword-highlight") {
-        ctx.fillStyle = element.accentColor;
-        ctx.fillRect(boxX, boxY, boxWidth, boxHeight);
-      } else {
-        ctx.fillStyle = "rgba(0, 0, 0, 0.78)";
-        ctx.fillRect(boxX, boxY, boxWidth, boxHeight);
-        ctx.fillStyle = element.accentColor;
-        ctx.fillRect(boxX, boxY, Math.max(3, cw * 0.004), boxHeight);
-      }
-
-      ctx.fillStyle = "#FFFFFF";
-      ctx.textAlign = "center";
-      ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
-      ctx.shadowBlur = fontSize * 0.35;
-      ctx.shadowOffsetY = fontSize * 0.08;
-      for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-        ctx.fillText(
-          lines[lineIndex],
-          boxX + boxWidth / 2,
-          boxY + fontSize * 0.65 + lineIndex * lineHeight,
-        );
-      }
-      ctx.restore();
-    }
-  }
-  function drawCaption(
-    ctx: CanvasRenderingContext2D,
-    seg: CaptionSegment,
-    cw: number,
-    ch: number,
-    style: CaptionStyle,
-    font: string,
-    weight: string,
-    italic: string,
-    time: number,
-    previewVideo: HTMLVideoElement,
-  ) {
-    const scale = cw / (previewVideo.getBoundingClientRect().width || cw);
-    const fontSize = style.fontSize * scale;
-    const maxWidth = cw * 0.88;
-    const words = getCaptionWords(seg);
-    if (!words.length) return;
-
-    ctx.save();
-    const letterSpacing =
-      (style.letterSpacingUnit === "em"
-        ? style.letterSpacing * style.fontSize
-        : style.letterSpacing) * scale;
-    const fontForWord = (index: number) => {
-      const activeWordFontFamily = style.animationType === "slide-up" &&
-        index === getActiveWordIndex(words, time) &&
-        style.activeWordFontFamily;
-      return {
-        family: activeWordFontFamily ? getFontFamily(activeWordFontFamily) : font,
-        weight: activeWordFontFamily ? style.activeWordFontWeight ?? 400 : style.fontWeight ?? weight,
-        italic: activeWordFontFamily ? style.activeWordFontStyle ?? "italic" : italic,
-      };
-    };
-    const configureFont = (index: number) => {
-      const currentFont = fontForWord(index);
-      ctx.font = `${currentFont.italic} ${currentFont.weight} ${fontSize}px ${currentFont.family}`;
-      if ("letterSpacing" in ctx) ctx.letterSpacing = `${letterSpacing}px`;
-    };
-    const activeWordIndex = getActiveWordIndex(words, time);
-    const layout = layoutCaptionWords(
-      words,
-      maxWidth,
-      fontSize,
-      (word, index) => {
-        configureFont(index);
-        return ctx.measureText(style.uppercase ? word.toUpperCase() : word).width;
-      },
-      (() => {
-        configureFont(-1);
-        return ctx.measureText(" ").width;
-      })(),
-    );
-    if (!layout.words.length) {
-      ctx.restore();
-      return;
-    }
-
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const centerX = cw * (0.5 + style.posX / 100);
-    const centerY = ch * ((getCaptionPositionBase(style.position) + style.posY) / 100);
-    ctx.translate(centerX, centerY);
-
-    if (style.bgOpacity > 0) {
-      ctx.fillStyle = hexWithOpacity(style.bgColor, style.bgOpacity / 100);
-      const paddingX = 8 * scale;
-      const paddingY = 4 * scale;
-      fillRoundedRect(
-        ctx,
-        -layout.width / 2 - paddingX,
-        -layout.height / 2 - paddingY,
-        layout.width + paddingX * 2,
-        layout.height + paddingY * 2,
-        6 * scale,
-      );
-    }
-
-    if (style.animationType === "glass-pill" && activeWordIndex >= 0) {
-      const target = layout.words.find((word) => word.index === activeWordIndex);
-      const previous = activeWordIndex > 0
-        ? layout.words.find((word) => word.index === activeWordIndex - 1)
-        : target;
-      if (target && previous) {
-        const progress = activeWordIndex > 0
-          ? getEaseOutProgress(time - words[activeWordIndex].start, 0.16)
-          : 1;
-        const interpolate = (from: number, to: number) => from + (to - from) * progress;
-        const pillX = interpolate(previous.centerX, target.centerX);
-        const pillY = interpolate(previous.centerY, target.centerY);
-        const pillWordWidth = interpolate(previous.width, target.width);
-        const paddingX = (style.pillPaddingX ?? 8) * scale;
-        const paddingY = (style.pillPaddingY ?? 4) * scale;
-        const pillWidth = pillWordWidth + paddingX * 2;
-        const pillHeight = fontSize * 1.1 + paddingY * 2;
-        const pillRadius = (style.pillBorderRadius ?? 8) * scale;
-
-        ctx.save();
-        ctx.shadowColor = "rgba(0,0,0,0.25)";
-        ctx.shadowBlur = 20 * scale;
-        ctx.shadowOffsetY = 4 * scale;
-        ctx.fillStyle = style.pillColor ?? "rgba(20,20,22,0.72)";
-        ctx.beginPath();
-        ctx.roundRect(
-          pillX - pillWidth / 2,
-          pillY - pillHeight / 2,
-          pillWidth,
-          pillHeight,
-          pillRadius,
-        );
-        ctx.fill();
-        if (style.pillBorder) {
-          ctx.strokeStyle = style.pillBorder;
-          ctx.lineWidth = scale;
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-    }
-
-    layout.words.forEach((placement) => {
-      const word = words[placement.index];
-      const wordState = getCaptionWordRenderState(
-        style.animationType,
-        word,
-        placement.index,
-        activeWordIndex,
-        time,
-        style.inactiveOpacity,
-      );
-      const currentFont = fontForWord(placement.index);
-      const displayWord = style.uppercase ? word.word.toUpperCase() : word.word;
-
-      ctx.save();
-      ctx.globalAlpha *= wordState.opacity;
-      ctx.filter = wordState.blur > 0 ? `blur(${wordState.blur * scale}px)` : "none";
-      ctx.fillStyle = style.textColor;
-      ctx.shadowColor = style.shadowColor ?? "rgba(0,0,0,0.6)";
-      ctx.shadowBlur = (style.shadowBlur ?? 8) * scale;
-      ctx.shadowOffsetX = (style.shadowOffsetX ?? 0) * scale;
-      ctx.shadowOffsetY = (style.shadowOffsetY ?? 2) * scale;
-      ctx.font = `${currentFont.italic} ${currentFont.weight} ${fontSize}px ${currentFont.family}`;
-      ctx.translate(
-        placement.centerX,
-        placement.centerY + wordState.translateY * scale,
-      );
-      ctx.scale(wordState.scale, wordState.scale);
-      ctx.fillText(displayWord, 0, 0);
-      ctx.restore();
-
-      if (style.animationType === "underline" && wordState.underlineProgress > 0) {
-        const underlineHeight = 3 * scale;
-        const underlineWidth = placement.width * wordState.underlineProgress;
-        const underlineX = placement.centerX - placement.width / 2;
-        const underlineY = placement.centerY + fontSize * 0.68;
-        ctx.save();
-        ctx.shadowColor = "transparent";
-        ctx.beginPath();
-        ctx.rect(underlineX, underlineY - underlineHeight / 2, underlineWidth, underlineHeight);
-        ctx.clip();
-        ctx.fillStyle = style.accentColor ?? "#818CF8";
-        ctx.beginPath();
-        ctx.roundRect(
-          underlineX,
-          underlineY - underlineHeight / 2,
-          placement.width,
-          underlineHeight,
-          underlineHeight / 2,
-        );
-        ctx.fill();
-        ctx.restore();
-      }
-    });
-
-    ctx.restore();
-  }
-
-  function fillRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number) {
-    ctx.beginPath();
-    ctx.roundRect(x, y, width, height, radius);
-    ctx.fill();
-  }
-
-  function hexWithOpacity(hex: string, opacity: number) {
-    const value = hex.replace("#", "");
-    const normalized = value.length === 3 ? value.split("").map((char) => char + char).join("") : value;
-    const red = parseInt(normalized.slice(0, 2), 16);
-    const green = parseInt(normalized.slice(2, 4), 16);
-    const blue = parseInt(normalized.slice(4, 6), 16);
-    return `rgba(${red}, ${green}, ${blue}, ${Math.max(0, Math.min(1, opacity))})`;
-  }
-  function drawHookTitle(ctx: CanvasRenderingContext2D, text: string, cw: number, ch: number) {
-    ctx.save();
-    ctx.font = "bold 40px sans-serif";
-    ctx.fillStyle = "white";
-    ctx.textAlign = "center";
-    ctx.fillText(text, cw / 2, ch * 0.2);
-    ctx.restore();
-  }
 
   return (
     <section id="studio" className="relative scroll-mt-20 bg-background py-6 sm:py-8">
@@ -1972,6 +1186,34 @@ export function CaptionStudio({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <div className="flex h-11 items-center gap-2 rounded-md border border-border bg-card px-3 sm:h-9">
+                <Label htmlFor="trim-preset" className="text-xs font-medium text-muted-foreground">
+                  Auto Trim:
+                </Label>
+                <Select
+                  value={trimPreset}
+                  onValueChange={(value) => {
+                    if (value === "off" || value === "natural" || value === "tight") {
+                      setTrimPreset(value);
+                    }
+                  }}
+                  disabled={isProcessing || stage === "done" || isExportingVideo || pendingBrollOperations > 0 || projectLoadState === "loading"}
+                >
+                  <SelectTrigger
+                    id="trim-preset"
+                    aria-label="Auto Trim"
+                    className="h-8 w-[110px] border-transparent bg-transparent px-1 text-xs text-white"
+                  >
+                    <SelectValue placeholder="Natural" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="off">Off</SelectItem>
+                    <SelectItem value="natural">Natural</SelectItem>
+                    <SelectItem value="tight">Tight</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
               <TooltipProvider>
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -2043,6 +1285,11 @@ export function CaptionStudio({
                   {STAGE_LABELS[stage]}
                 </span>
                 {errorMsg && <span className="text-red-500"> - {errorMsg}</span>}
+                {process.env.NODE_ENV !== "production" && timingSource === "estimated" && (
+                  <span className="text-amber-500">
+                    Word timings were unavailable; estimated timings are being used.
+                  </span>
+                )}
                 {stage === "done" && segments.length > 0 && (
                   <span className="ml-auto text-muted-foreground">
                     {segments.length} segments · {segments.reduce((a, s) => a + s.text.trim().split(/\s+/).filter(Boolean).length, 0)} words
@@ -2100,8 +1347,6 @@ export function CaptionStudio({
                       }
                     }}
                     brolls={brolls}
-                    motionGraphics={motionGraphics}
-                    hookTitle=""
                     onChangeStyle={(patch) => setStyle((s) => ({ ...s, ...patch }))}
                   />
                   </div>
@@ -2323,6 +1568,16 @@ export function CaptionStudio({
                         transition={{ duration: 0.2 }}
                       />
                     </div>
+                  )}
+                  {exportDownloadUrl && !isExportingVideo && (
+                    <a
+                      className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary underline"
+                      href={exportDownloadUrl}
+                      download="editron-captioned-video.mp4"
+                    >
+                      <Download className="size-3.5" />
+                      Download MP4
+                    </a>
                   )}
                 </div>
               )}

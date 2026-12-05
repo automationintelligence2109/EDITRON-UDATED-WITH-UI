@@ -32,25 +32,24 @@ const STAGE_CHIPS = {
 };
 
 export function RenderingBucket({ currentStage }: RenderingBucketProps) {
-  const [items, setItems] = useState(STAGE_CHIPS["uploading"]);
+  const stage = STAGE_CHIPS[currentStage as keyof typeof STAGE_CHIPS] || STAGE_CHIPS["uploading"];
+  const [rotation, setRotation] = useState(() => ({ stage: currentStage, index: 0 }));
+  const rotationIndex = rotation.stage === currentStage ? rotation.index : 0;
+  const items = stage.map((_, index) => stage[(index + rotationIndex) % stage.length]);
   const isMobile = useIsMobile();
 
   useEffect(() => {
-    const stage = currentStage as keyof typeof STAGE_CHIPS;
-    const newChips = STAGE_CHIPS[stage] || STAGE_CHIPS["uploading"];
-    setItems(newChips);
-  }, [currentStage]);
-
-  useEffect(() => {
     const interval = setInterval(() => {
-      setItems((prev) => {
-        const [first, ...rest] = prev;
-        return [...rest, first];
-      });
+      setRotation((previous) => ({
+        stage: currentStage,
+        index: previous.stage === currentStage
+          ? (previous.index + 1) % stage.length
+          : 1 % stage.length,
+      }));
     }, 3000);
 
     return () => clearInterval(interval);
-  }, []);
+  }, [currentStage, stage.length]);
 
   return (
     <div className="flex flex-col gap-4 items-center justify-center h-full relative w-full animate-in fade-in zoom-in duration-500">

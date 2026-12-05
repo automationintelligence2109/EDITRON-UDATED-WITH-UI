@@ -1,6 +1,6 @@
-import { PrismaClient, TranscriptionJobStatus } from "../../node_modules/.prisma/client-pg";
+import { ExportJobStatus, PrismaClient, TranscriptionJobStatus } from "../../node_modules/.prisma/client-pg";
 
-export { TranscriptionJobStatus };
+export { ExportJobStatus, TranscriptionJobStatus };
 
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined

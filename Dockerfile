@@ -25,6 +25,8 @@ COPY . .
 
 # Disable Next.js telemetry
 ENV NEXT_TELEMETRY_DISABLED=1
+ARG NEXT_PUBLIC_AUTH_ENABLED=false
+ENV NEXT_PUBLIC_AUTH_ENABLED=$NEXT_PUBLIC_AUTH_ENABLED
 
 # Prisma needs OpenSSL to select the correct query engine.
 RUN apt-get update && \
@@ -65,6 +67,7 @@ ENV FFMPEG_PATH=ffmpeg
 ENV DEEPFILTER_BIN=/usr/local/bin/deep-filter
 ENV DEEPFILTER_ENABLED=true
 ENV DEEPFILTER_TIMEOUT_SECONDS=1200
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 # Install only runtime tools
 RUN apt-get update && \
@@ -95,6 +98,7 @@ COPY --from=builder /app/.next/standalone ./
 
 # Include runtime dependencies and TypeScript worker entry points.
 COPY --from=builder /app/node_modules ./node_modules
+RUN npx playwright install --with-deps chromium
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/tsconfig.json ./tsconfig.json
 COPY --from=builder /app/src/lib ./src/lib
@@ -133,13 +137,13 @@ RUN test -f /app/src/backend/cut_engine/audio.py && \
     test -f /app/src/backend/cut_engine/bridge.py && \
     echo "audio.py exists in final production image"
 
-RUN mkdir -p /app/storage && chown -R node:node /app
+RUN mkdir -p /app/storage && chown -R node:node /app /ms-playwright
 USER node
 
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD node -e "fetch('http://127.0.0.1:3000/api').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+    CMD node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 CMD ["node", "server.js"]
 

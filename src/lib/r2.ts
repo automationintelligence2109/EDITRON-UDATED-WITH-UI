@@ -32,11 +32,17 @@ export function getUserR2Prefix(userId: string): string {
   return `users/${userHash}/`;
 }
 
-export async function createR2ReadUrl(key: string): Promise<string> {
+export async function createR2ReadUrl(key: string, downloadAsAttachment = false): Promise<string> {
   const { client, bucket } = getR2Client();
   return getSignedUrl(
     client,
-    new GetObjectCommand({ Bucket: bucket, Key: key }),
+    new GetObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      ...(downloadAsAttachment
+        ? { ResponseContentDisposition: 'attachment; filename="editron-captioned-video.mp4"' }
+        : {}),
+    }),
     { expiresIn: 3600 },
   );
 }

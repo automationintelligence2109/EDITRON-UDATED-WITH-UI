@@ -1,14 +1,10 @@
 "use client";
 
-import { useMemo, useState, useRef, useEffect } from "react";
-import { EDITRON_FONTS, getFontFamily } from "@/lib/languages";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { getFontFamily } from "@/lib/languages";
 import {
   activeSegmentIndex,
-  getActiveWordIndex,
-  getCaptionWordRenderState,
-  getCaptionWords,
   getCaptionPositionBase,
-  layoutCaptionWords,
   type CaptionSegment,
   type CaptionStyle,
 } from "@/lib/captions";
@@ -16,10 +12,11 @@ import { activeBrollAt, isBrollImage, type BRollClip } from "@/lib/broll";
 import { activeBrollTransitionAt } from "@/lib/broll-transitions";
 import { cn } from "@/lib/utils";
 import { isInterruptedPlayback } from "@/lib/media-playback";
-import type { MotionGraphic } from "@/lib/motion-graphics";
-
-// Motion graphics are switched off for now; set to true to show them in the preview again.
-const SHOW_MOTION_PREVIEW = false;
+import {
+  drawFrame,
+  type DrawFrameProjectState,
+  type FrameMediaSource,
+} from "@/lib/render/draw-frame";
 
 type Props = {
   videoUrl: string | null;
@@ -35,16 +32,28 @@ type Props = {
   onLoadedMetadata?: (duration: number) => void;
   onVideoDimensions?: (width: number, height: number) => void;
   brolls?: BRollClip[];
-  motionGraphics?: MotionGraphic[];
-  hookTitle?: string;
   onChangeStyle?: (patch: Partial<CaptionStyle>) => void;
 };
 
-function playTransitionVideo(video: HTMLVideoElement) {
+function playMedia(video: HTMLVideoElement, label: string) {
   video.play().catch((error: unknown) => {
     if (isInterruptedPlayback(error, video)) return;
-    console.error("[CaptionPreview] Transition playback failed", error);
+    console.error(`[CaptionPreview] ${label} playback failed`, error);
   });
+}
+
+function getFrameSource(
+  source: HTMLVideoElement | HTMLImageElement | null,
+): FrameMediaSource | null {
+  if (!source) return null;
+  if (source instanceof HTMLVideoElement) {
+    if (source.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !source.videoWidth || !source.videoHeight) {
+      return null;
+    }
+    return { source, width: source.videoWidth, height: source.videoHeight };
+  }
+  if (!source.complete || !source.naturalWidth || !source.naturalHeight) return null;
+  return { source, width: source.naturalWidth, height: source.naturalHeight };
 }
 
 export function CaptionPreview({
@@ -52,7 +61,7 @@ export function CaptionPreview({
   isAudio,
   segments,
   currentTime,
-  duration,
+  duration = 0,
   brollTransitionsEnabled = true,
   style,
   videoRef,
@@ -61,129 +70,30 @@ export function CaptionPreview({
   onLoadedMetadata,
   onVideoDimensions,
   brolls = [],
-  motionGraphics = [],
-  hookTitle = "",
   onChangeStyle,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const captionRef = useRef<HTMLDivElement>(null);
-  const draggingPointerRef = useRef<number | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const captionDragRef = useRef<number | null>(null);
   const activeBrollVideoRef = useRef<HTMLVideoElement>(null);
+  const activeBrollImageRef = useRef<HTMLImageElement>(null);
   const transitionVideoRef = useRef<HTMLVideoElement>(null);
   const [previewSize, setPreviewSize] = useState({ width: 0, height: 0 });
   const [fontRevision, setFontRevision] = useState(0);
+  const [mediaRevision, setMediaRevision] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
 
-  const fontFamilyCss = getFontFamily(style.fontFamily);
   const activeBroll = useMemo(() => activeBrollAt(brolls, currentTime), [brolls, currentTime]);
   const activeTransition = useMemo(
-    () =>
-      brollTransitionsEnabled
-        ? activeBrollTransitionAt(brolls, currentTime, duration)
-        : null,
-    [brolls, currentTime, duration, brollTransitionsEnabled]
+    () => brollTransitionsEnabled
+      ? activeBrollTransitionAt(brolls, currentTime, duration)
+      : null,
+    [brolls, currentTime, duration, brollTransitionsEnabled],
   );
-
-  const activeIdx = useMemo(() => activeSegmentIndex(segments, currentTime), [segments, currentTime]);
-  const activeSeg = activeIdx >= 0 ? segments[activeIdx] : null;
-  const activeMotionGraphics = useMemo(
-    () =>
-      !SHOW_MOTION_PREVIEW
-        ? []
-        : motionGraphics.filter(
-            (element) =>
-              currentTime >= element.start &&
-              currentTime < element.end,
-          ),
-    [motionGraphics, currentTime],
-  );
-
-  const textTransform = style.uppercase ? "uppercase" : "none";
-  const fontWeight = style.fontWeight ?? (style.bold ? 800 : 500);
-  const fontStyle = style.italic ? "italic" : "normal";
-  const captionWords = useMemo(
-    () => (activeSeg ? getCaptionWords(activeSeg) : []),
-    [activeSeg],
-  );
-  const activeWordIndex = getActiveWordIndex(captionWords, currentTime);
-  const letterSpacingPx =
-    style.letterSpacingUnit === "em"
-      ? style.letterSpacing * style.fontSize
-      : style.letterSpacing;
-  const wordLayout = useMemo(() => {
-    if (!activeSeg || !captionWords.length || previewSize.width <= 0 || typeof document === "undefined") {
-      return { words: [], width: 0, height: 0, lineHeight: style.fontSize * 1.1 };
-    }
-
-    const measureCanvas = document.createElement("canvas");
-    const context = measureCanvas.getContext("2d");
-    if (!context) return { words: [], width: 0, height: 0, lineHeight: style.fontSize * 1.1 };
-
-    const configureContext = (
-      index: number,
-      wordContext: CanvasRenderingContext2D,
-    ) => {
-      const activeWordFontFamily = style.animationType === "slide-up" &&
-        index === activeWordIndex &&
-        style.activeWordFontFamily;
-      const family = activeWordFontFamily
-        ? getFontFamily(activeWordFontFamily)
-        : fontFamilyCss;
-      const weight = activeWordFontFamily
-        ? style.activeWordFontWeight ?? 400
-        : fontWeight;
-      const italic = activeWordFontFamily
-        ? style.activeWordFontStyle ?? "italic"
-        : fontStyle;
-      wordContext.font = `${italic} ${weight} ${style.fontSize}px ${family}`;
-      if ("letterSpacing" in wordContext) {
-        wordContext.letterSpacing = `${letterSpacingPx}px`;
-      }
-    };
-
-    const layout = layoutCaptionWords(
-      captionWords,
-      previewSize.width * 0.88,
-      style.fontSize,
-      (word, index) => {
-        configureContext(index, context);
-        return context.measureText(style.uppercase ? word.toUpperCase() : word).width;
-      },
-      (() => {
-        configureContext(-1, context);
-        return context.measureText(" ").width;
-      })(),
-    );
-    return layout;
-  }, [
-    activeSeg,
-    activeWordIndex,
-    captionWords,
-    fontFamilyCss,
-    fontRevision,
-    fontStyle,
-    fontWeight,
-    letterSpacingPx,
-    previewSize.width,
-    style.activeWordFontFamily,
-    style.activeWordFontStyle,
-    style.activeWordFontWeight,
-    style.animationType,
-    style.fontSize,
-    style.uppercase,
-  ]);
-  const pillTarget = style.animationType === "glass-pill"
-    ? wordLayout.words.find((placement) => placement.index === activeWordIndex) ?? null
+  const activeSegmentIndexAtTime = activeSegmentIndex(segments, currentTime);
+  const activeSegment = activeSegmentIndexAtTime >= 0
+    ? segments[activeSegmentIndexAtTime]
     : null;
-  const bgStyle =
-    style.bgOpacity > 0
-      ? {
-          backgroundColor: hexWithOpacity(style.bgColor, style.bgOpacity / 100),
-        }
-      : undefined;
-
-  const wrapperBg = isAudio
-    ? "linear-gradient(135deg, #1A1A1A 0%, #2a2a2a 60%, #FF6B1A 200%)"
-    : undefined;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -201,7 +111,7 @@ export function CaptionPreview({
     let isCurrent = true;
     const weight = style.fontWeight ?? (style.bold ? 800 : 500);
     const fontFaces = [
-      `${weight} 16px ${fontFamilyCss}`,
+      `${weight} 16px ${getFontFamily(style.fontFamily)}`,
       ...(style.activeWordFontFamily
         ? [`italic ${style.activeWordFontWeight ?? 400} 16px ${getFontFamily(style.activeWordFontFamily)}`]
         : []),
@@ -220,83 +130,144 @@ export function CaptionPreview({
       isCurrent = false;
     };
   }, [
-    fontFamilyCss,
     style.activeWordFontFamily,
     style.activeWordFontWeight,
     style.bold,
+    style.fontFamily,
     style.fontWeight,
   ]);
 
   useEffect(() => {
-    const transitionVideo = transitionVideoRef.current;
-    if (!activeTransition || !transitionVideo || transitionVideo.readyState < 1) return;
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    const video = videoRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !container || !ctx) return;
 
-    transitionVideo.currentTime = Math.min(
-      activeTransition.progress * activeTransition.asset.duration,
-      Math.max(0, activeTransition.asset.duration - 0.001)
-    );
-    transitionVideo.playbackRate =
-      activeTransition.asset.duration / (activeTransition.end - activeTransition.start);
-
-    if (videoRef.current?.paused) {
-      transitionVideo.pause();
-    } else {
-      playTransitionVideo(transitionVideo);
+    const pixelRatio = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(container.clientWidth * pixelRatio));
+    const height = Math.max(1, Math.round(container.clientHeight * pixelRatio));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
     }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+
+    const projectState: DrawFrameProjectState = {
+      segments,
+      style,
+      brolls,
+      brollTransitionsEnabled,
+      durationSeconds: duration,
+    };
+    const render = () => {
+      const brollSource = activeBroll && isBrollImage(activeBroll)
+        ? getFrameSource(activeBrollImageRef.current)
+        : getFrameSource(activeBrollVideoRef.current);
+      const transitionSource = getFrameSource(transitionVideoRef.current);
+      const videoSource = getFrameSource(video);
+      drawFrame(
+        ctx,
+        currentTime,
+        projectState,
+        {
+          video: videoSource,
+          brolls: brollSource && activeBroll
+            ? new Map([[activeBroll.id, brollSource]])
+            : new Map(),
+          transitions: transitionSource && activeTransition
+            ? new Map([[activeTransition.asset.id, transitionSource]])
+            : new Map(),
+        },
+        { width, height, scale: width / Math.max(1, container.clientWidth) },
+      );
+    };
+
+    let animationFrame = 0;
+    const renderContinuously = () => {
+      render();
+      if (video && !video.paused && !video.ended) {
+        animationFrame = requestAnimationFrame(renderContinuously);
+      }
+    };
+    renderContinuously();
+
+    return () => cancelAnimationFrame(animationFrame);
   }, [
-    activeTransition?.key,
-    activeTransition?.start,
-    activeTransition?.end,
+    activeBroll,
+    activeTransition,
+    brollTransitionsEnabled,
+    brolls,
+    currentTime,
+    duration,
+    fontRevision,
+    isPlaying,
+    mediaRevision,
+    previewSize,
+    segments,
+    style,
     videoRef,
   ]);
 
   useEffect(() => {
     const brollVideo = activeBrollVideoRef.current;
-    if (!brollVideo) return;
-    if (videoRef.current?.paused) {
-      brollVideo.pause();
-    } else {
-      brollVideo.play().catch((error: unknown) => {
-        if (isInterruptedPlayback(error, brollVideo)) return;
-        console.error("[CaptionPreview] B-roll playback failed", error);
-      });
+    if (!activeBroll || isBrollImage(activeBroll) || !brollVideo) return;
+    if (brollVideo.readyState >= HTMLMediaElement.HAVE_METADATA) {
+      brollVideo.currentTime = activeBroll.trimStart ?? 0;
     }
-  }, [activeBroll?.id, videoRef]);
+    if (isPlaying) playMedia(brollVideo, "B-roll");
+    else brollVideo.pause();
+  }, [activeBroll, isPlaying]);
+
+  useEffect(() => {
+    const transitionVideo = transitionVideoRef.current;
+    if (!activeTransition || !transitionVideo || transitionVideo.readyState < 1) return;
+    transitionVideo.currentTime = Math.min(
+      activeTransition.progress * activeTransition.asset.duration,
+      Math.max(0, activeTransition.asset.duration - 0.001),
+    );
+    transitionVideo.playbackRate =
+      activeTransition.asset.duration / (activeTransition.end - activeTransition.start);
+    if (isPlaying) playMedia(transitionVideo, "Transition");
+    else transitionVideo.pause();
+  }, [activeTransition?.key, activeTransition?.start, activeTransition?.end]);
 
   const isTall = aspectRatio < 1;
   const isSquare = aspectRatio >= 0.95 && aspectRatio <= 1.05;
   const containerStyle: React.CSSProperties = isAudio
     ? { aspectRatio: "16 / 9" }
     : { aspectRatio: `${aspectRatio}` };
-
   const wrapperClass = cn(
     "mx-auto overflow-hidden rounded-xl border border-[#2a2a2a] bg-black relative",
     isTall
       ? "h-[75vh] max-h-[640px] w-auto max-w-full"
       : isSquare
         ? "h-[70vh] max-h-[560px] w-auto max-w-full"
-        : "w-full"
+        : "w-full",
   );
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+    if (!activeSegment || !event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
     event.preventDefault();
-    draggingPointerRef.current = event.pointerId;
+    captionDragRef.current = event.pointerId;
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (draggingPointerRef.current !== event.pointerId || !containerRef.current || !captionRef.current) return;
+    if (captionDragRef.current !== event.pointerId || !containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const xPercent = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100));
     const yPercent = Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100));
-    captionRef.current.style.left = `${xPercent}%`;
-    captionRef.current.style.top = `${yPercent}%`;
     onChangeStyle?.({
       posX: xPercent - 50,
       posY: yPercent - getCaptionPositionBase(style.position),
     });
+  };
+
+  const finishCaptionDrag = () => {
+    captionDragRef.current = null;
   };
 
   return (
@@ -306,214 +277,142 @@ export function CaptionPreview({
       style={containerStyle}
     >
       <div className="relative size-full overflow-hidden bg-black">
-        {videoUrl ? (
+        {videoUrl && (
           <video
             ref={videoRef}
             src={videoUrl}
-            className="absolute inset-0 size-full object-contain z-0"
-            onTimeUpdate={(e) => onTimeUpdate?.(e.currentTarget.currentTime)}
-            onSeeking={(e) => {
-              const time = e.currentTarget.currentTime;
-              const transition = activeBrollTransitionAt(
-                brolls,
-                time,
-                e.currentTarget.duration
-              );
+            className="absolute inset-0 z-0 size-full object-contain opacity-0"
+            onTimeUpdate={(event) => onTimeUpdate?.(event.currentTarget.currentTime)}
+            onSeeking={(event) => {
+              const time = event.currentTarget.currentTime;
+              const transition = activeBrollTransitionAt(brolls, time, event.currentTarget.duration);
               const transitionVideo = transitionVideoRef.current;
               if (!transition || !transitionVideo || transitionVideo.readyState < 1) return;
               transitionVideo.currentTime = Math.min(
                 transition.progress * transition.asset.duration,
-                Math.max(0, transition.asset.duration - 0.001)
+                Math.max(0, transition.asset.duration - 0.001),
               );
             }}
             onPlay={() => {
+              setIsPlaying(true);
               const transitionVideo = transitionVideoRef.current;
-              if (transitionVideo) playTransitionVideo(transitionVideo);
+              if (transitionVideo) playMedia(transitionVideo, "Transition");
               const brollVideo = activeBrollVideoRef.current;
-              brollVideo?.play().catch((error: unknown) => {
-                if (!isInterruptedPlayback(error, brollVideo)) {
-                  console.error("[CaptionPreview] B-roll playback failed", error);
-                }
-              });
+              if (brollVideo) playMedia(brollVideo, "B-roll");
             }}
             onPause={() => {
+              setIsPlaying(false);
               transitionVideoRef.current?.pause();
               activeBrollVideoRef.current?.pause();
             }}
-            onLoadedMetadata={(e) => {
-              const v = e.currentTarget;
-              onLoadedMetadata?.(v.duration);
-              if (v.videoWidth > 0 && v.videoHeight > 0) {
-                onVideoDimensions?.(v.videoWidth, v.videoHeight);
+            onSeeked={(event) => onTimeUpdate?.(event.currentTarget.currentTime)}
+            onLoadedMetadata={(event) => {
+              const video = event.currentTarget;
+              onLoadedMetadata?.(video.duration);
+              if (video.videoWidth > 0 && video.videoHeight > 0) {
+                onVideoDimensions?.(video.videoWidth, video.videoHeight);
               }
             }}
+            onLoadedData={() => setMediaRevision((revision) => revision + 1)}
             playsInline
           />
-        ) : (
-          null
         )}
 
         {activeBroll && (isBrollImage(activeBroll) ? (
           <img
             key={activeBroll.id}
+            ref={activeBrollImageRef}
             src={activeBroll.previewUrl}
-            alt={activeBroll.query}
-            className="absolute inset-0 z-10 size-full object-cover"
+            alt=""
+            className="absolute inset-0 z-10 size-full object-cover opacity-0"
+            onLoad={() => setMediaRevision((revision) => revision + 1)}
           />
-        ) : (
+        ) : activeBroll ? (
           <video
             key={activeBroll.id}
             ref={activeBrollVideoRef}
             src={activeBroll.previewUrl}
-            className="absolute inset-0 size-full object-cover z-10"
+            className="absolute inset-0 z-10 size-full object-cover opacity-0"
             muted
             playsInline
-            onTimeUpdate={(e) => {
-              const v = e.currentTarget;
+            onTimeUpdate={(event) => {
+              const video = event.currentTarget;
               const start = activeBroll.trimStart ?? 0;
-              const end = activeBroll.trimEnd ?? v.duration;
-              if (v.currentTime < start || v.currentTime >= end) {
-                v.currentTime = start;
+              const end = activeBroll.trimEnd ?? video.duration;
+              if (video.currentTime < start || video.currentTime >= end) {
+                video.currentTime = start;
               }
+              setMediaRevision((revision) => revision + 1);
             }}
-            onLoadedMetadata={(e) => {
-              const v = e.currentTarget;
+            onLoadedMetadata={(event) => {
               if (activeBroll.trimStart !== undefined) {
-                v.currentTime = activeBroll.trimStart;
+                event.currentTarget.currentTime = activeBroll.trimStart;
               }
+              setMediaRevision((revision) => revision + 1);
             }}
-            onEnded={(e) => {
-              const video = e.currentTarget;
+            onLoadedData={() => setMediaRevision((revision) => revision + 1)}
+            onEnded={(event) => {
+              const video = event.currentTarget;
               video.currentTime = activeBroll.trimStart ?? 0;
-              video.play().catch((error: unknown) => {
-                if (isInterruptedPlayback(error, video)) return;
-                console.error("[CaptionPreview] B-roll loop playback failed", error);
-              });
+              playMedia(video, "B-roll");
             }}
           />
-        ))}
+        ) : null)}
 
         {activeTransition && (
           <video
             key={activeTransition.key}
             ref={transitionVideoRef}
             src={activeTransition.asset.src}
-            className="pointer-events-none absolute inset-0 z-10 size-full object-cover"
-            style={{ mixBlendMode: "screen" }}
+            className="pointer-events-none absolute inset-0 z-10 size-full object-cover opacity-0"
             muted
             playsInline
             preload="auto"
-            onLoadedMetadata={(e) => {
-              const transitionVideo = e.currentTarget;
-              transitionVideo.currentTime = Math.min(
+            onLoadedMetadata={(event) => {
+              const video = event.currentTarget;
+              video.currentTime = Math.min(
                 activeTransition.progress * activeTransition.asset.duration,
-                Math.max(0, activeTransition.asset.duration - 0.001)
+                Math.max(0, activeTransition.asset.duration - 0.001),
               );
-              transitionVideo.playbackRate =
+              video.playbackRate =
                 activeTransition.asset.duration / (activeTransition.end - activeTransition.start);
-              if (videoRef.current?.paused) {
-                transitionVideo.pause();
-              } else {
-                playTransitionVideo(transitionVideo);
-              }
+              if (isPlaying) playMedia(video, "Transition");
             }}
+            onLoadedData={() => setMediaRevision((revision) => revision + 1)}
+            onTimeUpdate={() => setMediaRevision((revision) => revision + 1)}
           />
         )}
 
+        <canvas
+          ref={canvasRef}
+          aria-hidden="true"
+          className="absolute inset-0 z-20 size-full"
+        />
 
-
-        {hookTitle && (
-          <div className="pointer-events-none absolute inset-x-0 top-4 z-10 flex justify-center px-6">
-            <div className="max-w-[90%] rounded-xl bg-white px-4 py-2.5 text-center shadow-lg">
-              <span className="text-[15px] font-extrabold leading-snug text-[#111111]">
-                {hookTitle}
-              </span>
-            </div>
-          </div>
+        {activeSegment && (
+          <div
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishCaptionDrag}
+            onPointerCancel={finishCaptionDrag}
+            onLostPointerCapture={finishCaptionDrag}
+            className="absolute z-30 w-[88%] -translate-x-1/2 -translate-y-1/2 touch-none select-none cursor-move"
+            style={{
+              left: `${style.posX + 50}%`,
+              top: `${style.posY + getCaptionPositionBase(style.position)}%`,
+              height: `${Math.max(28, style.fontSize * 1.2)}px`,
+            }}
+            aria-label="Drag captions to reposition"
+          />
         )}
-
-        {activeMotionGraphics.map((element) => {
-          const progress = Math.max(
-            0,
-            Math.min(1, (currentTime - element.start) / (element.end - element.start)),
-          );
-          const horizontalClass =
-            element.position.includes("left")
-              ? "left-5 sm:left-8"
-              : element.position.includes("right")
-                ? "right-5 sm:right-8"
-                : "left-1/2";
-          const verticalClass =
-            element.position.includes("top")
-              ? "top-5 sm:top-8"
-              : element.position.includes("bottom")
-                ? "bottom-16 sm:bottom-20"
-                : "top-1/2";
-          const xOffset = element.position.includes("left") || element.position.includes("right")
-            ? "0%"
-            : "-50%";
-          const yOffset = element.position === "center" ? "-50%" : "0%";
-          const motionTransform = progress < 0.15
-            ? `translate(${xOffset}, ${yOffset}) translateY(${8 - progress * 53}px) scale(${0.96 + progress * 0.27})`
-            : `translate(${xOffset}, ${yOffset}) scale(1)`;
-
-          if (!element.text) {
-            return null;
-          }
-
-          if (element.type === "keyword-highlight") {
-            return (
-              <div
-                key={element.id}
-                className={cn(
-                  "pointer-events-none absolute z-30 max-w-[85%] px-3 py-1.5 text-center text-[clamp(14px,3.2vw,28px)] font-black leading-tight text-white",
-                  horizontalClass,
-                  verticalClass,
-                )}
-                style={{
-                  opacity: progress < 0.82 ? 1 : 1 - ((progress - 0.82) / 0.18),
-                  transform: motionTransform,
-                  textShadow: "0 3px 16px rgba(0,0,0,0.82)",
-                }}
-              >
-                <span
-                  className="box-decoration-clone px-2 py-1"
-                  style={{
-                    backgroundColor: element.accentColor,
-                    borderRadius: "5px",
-                  }}
-                >
-                  {element.text}
-                </span>
-              </div>
-            );
-          }
-
-          return (
-            <div
-              key={element.id}
-              className={cn(
-                "pointer-events-none absolute z-30 max-w-[78%] rounded-lg border border-white/15 bg-black/78 px-4 py-2 text-sm font-bold text-white shadow-2xl backdrop-blur-sm sm:px-5 sm:py-3 sm:text-base",
-                horizontalClass,
-                verticalClass,
-              )}
-              style={{
-                opacity: progress < 0.82 ? 1 : 1 - ((progress - 0.82) / 0.18),
-                transform: motionTransform,
-                borderLeftWidth: "3px",
-                borderLeftColor: element.accentColor,
-              }}
-            >
-              {element.text}
-            </div>
-          );
-        })}
 
         {!videoUrl && (
           <div
-            className="absolute inset-0 grid place-items-center z-0"
+            className="absolute inset-0 z-0 grid place-items-center"
             style={{
-              background: wrapperBg || "linear-gradient(135deg, #1A1A1A 0%, #2a2a2a 100%)",
+              background: isAudio
+                ? "linear-gradient(135deg, #1A1A1A 0%, #2a2a2a 60%, #FF6B1A 200%)"
+                : "linear-gradient(135deg, #1A1A1A 0%, #2a2a2a 100%)",
             }}
           >
             <div className="text-center text-white/80">
@@ -522,161 +421,7 @@ export function CaptionPreview({
             </div>
           </div>
         )}
-
-        {activeSeg && wordLayout.words.length > 0 && (
-          <div
-            className="absolute inset-0 pointer-events-none"
-            style={{ zIndex: 20 }}
-          >
-            <div
-              key={activeSeg.id}
-              ref={captionRef}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={() => { draggingPointerRef.current = null; }}
-              onPointerCancel={() => { draggingPointerRef.current = null; }}
-              onLostPointerCapture={() => { draggingPointerRef.current = null; }}
-              className="absolute select-none touch-none pointer-events-auto cursor-move"
-              style={{
-                width: "88%",
-                height: `${wordLayout.height}px`,
-                left: `${style.posX + 50}%`,
-                top: `${style.posY + getCaptionPositionBase(style.position)}%`,
-                transform: "translate(-50%, -50%)",
-                fontFamily: fontFamilyCss,
-                fontSize: `${style.fontSize}px`,
-                color: style.textColor,
-                fontWeight,
-                fontStyle,
-                textTransform,
-                letterSpacing: `${style.letterSpacing}${style.letterSpacingUnit ?? "px"}`,
-                lineHeight: 1.1,
-                textShadow: style.textShadow ?? "0 2px 8px rgba(0,0,0,0.6)",
-              }}
-            >
-              {style.bgOpacity > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-1/2 top-1/2"
-                  style={{
-                    width: `${wordLayout.width + 16}px`,
-                    height: `${wordLayout.height + 8}px`,
-                    transform: "translate(-50%, -50%)",
-                    borderRadius: "6px",
-                    backgroundColor: bgStyle?.backgroundColor,
-                  }}
-                />
-              )}
-              {style.animationType === "glass-pill" && pillTarget && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-1/2 top-1/2"
-                  style={{
-                    left: `calc(50% + ${pillTarget.centerX}px)`,
-                    top: `calc(50% + ${pillTarget.centerY}px)`,
-                    width: `${pillTarget.width + (style.pillPaddingX ?? 8) * 2}px`,
-                    height: `${style.fontSize * 1.1 + (style.pillPaddingY ?? 4) * 2}px`,
-                    transform: "translate(-50%, -50%)",
-                    border: style.pillBorder ? `1px solid ${style.pillBorder}` : undefined,
-                    borderRadius: `${style.pillBorderRadius ?? 8}px`,
-                    backgroundColor: style.pillColor,
-                    boxShadow: "0 4px 20px rgba(0,0,0,0.25)",
-                    transition:
-                      "left 160ms cubic-bezier(0.33,1,0.68,1), top 160ms cubic-bezier(0.33,1,0.68,1), width 160ms cubic-bezier(0.33,1,0.68,1)",
-                  }}
-                />
-              )}
-              {wordLayout.words.map((placement) => {
-                const word = captionWords[placement.index];
-                const wordState = getCaptionWordRenderState(
-                  style.animationType,
-                  word,
-                  placement.index,
-                  activeWordIndex,
-                  currentTime,
-                  style.inactiveOpacity,
-                );
-                const isActiveWord = placement.index === activeWordIndex;
-                const activeWordFontFamily = isActiveWord
-                  ? style.activeWordFontFamily
-                  : undefined;
-                const displayWord = style.uppercase ? word.word.toUpperCase() : word.word;
-
-                return (
-                  <span key={`word-${placement.index}`}>
-                    <span
-                      className="absolute left-1/2 top-1/2 whitespace-pre"
-                      style={{
-                        left: `calc(50% + ${placement.centerX}px)`,
-                        top: `calc(50% + ${placement.centerY}px)`,
-                        transform: `translate(-50%, -50%) translateY(${wordState.translateY}px) scale(${wordState.scale})`,
-                        transformOrigin: "center",
-                        opacity: wordState.opacity,
-                        filter: wordState.blur > 0 ? `blur(${wordState.blur}px)` : undefined,
-                        fontFamily: activeWordFontFamily
-                          ? getFontFamily(activeWordFontFamily)
-                          : undefined,
-                        fontStyle: activeWordFontFamily
-                          ? style.activeWordFontStyle ?? "italic"
-                          : undefined,
-                        fontWeight: activeWordFontFamily
-                          ? style.activeWordFontWeight ?? 400
-                          : undefined,
-                      }}
-                    >
-                      {displayWord}
-                    </span>
-                    {style.animationType === "underline" && isActiveWord && (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute left-1/2 top-1/2"
-                        style={{
-                          left: `calc(50% + ${placement.centerX}px)`,
-                          top: `calc(50% + ${placement.centerY + style.fontSize * 0.68}px)`,
-                          width: `${placement.width}px`,
-                          height: "3px",
-                          transform: "translate(-50%, -50%)",
-                          borderRadius: "9999px",
-                          backgroundColor: style.accentColor ?? "#818CF8",
-                          clipPath: `inset(0 ${100 - wordState.underlineProgress * 100}% 0 0 round 2px)`,
-                        }}
-                      />
-                    )}
-                  </span>
-                );
-              })}
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );
 }
-
-function formatAspectRatio(ratio: number): string {
-  const common: Array<[number, string]> = [
-    [16 / 9, "16:9"],
-    [9 / 16, "9:16"],
-    [1, "1:1"],
-    [4 / 3, "4:3"],
-    [3 / 4, "3:4"],
-    [21 / 9, "21:9"],
-    [2 / 3, "2:3"],
-    [3 / 2, "3:2"],
-  ];
-  for (const [r, label] of common) {
-    if (Math.abs(ratio - r) < 0.02) return label;
-  }
-  return ratio.toFixed(2);
-}
-
-function hexWithOpacity(hex: string, alpha: number): string {
-  const clean = hex.replace("#", "");
-  if (clean.length !== 6) return `rgba(0,0,0,${alpha})`;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-export { EDITRON_FONTS };

@@ -28,6 +28,7 @@ const transcriptionResultSchema = z.object({
   mode: z.enum(["transcribe", "translate"]),
   sourceKey: z.string().min(1).max(1_000),
   elapsedMs: z.number().int().nonnegative(),
+  timingSource: z.enum(["word", "estimated"]).optional(),
   denoiseApplied: z.boolean().optional(),
   denoiseStatus: z.string().max(1_000).optional(),
   motionGraphics: z.array(z.object({

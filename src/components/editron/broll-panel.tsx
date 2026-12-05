@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Loader2, Clapperboard, X, Check, RefreshCw, Sparkles } from "lucide-react";
@@ -40,29 +40,56 @@ type Props = {
   setBrolls: React.Dispatch<React.SetStateAction<BRollClip[]>>;
 };
 
+const EMPTY_LOADING_WINDOWS: Record<string, boolean> = {};
+const EMPTY_REQUEST_STATE = {
+  loadingWindows: EMPTY_LOADING_WINDOWS,
+  error: null as string | null,
+};
+
 export function BRollPanel({ segments, brolls, setBrolls }: Props) {
-  const [windows, setWindows] = useState<BRollWindow[]>([]);
+  const windows = useMemo(() => {
+    if (!segments.length) return [];
+    return buildBrollWindows(segments, {
+      windowSeconds: 6,
+      videoDuration: segments[segments.length - 1].end,
+    });
+  }, [segments]);
   const [suggestions, setSuggestions] = useState<Record<string, SuggestionResult>>({});
-  const [loadingWindows, setLoadingWindows] = useState<Record<string, boolean>>({});
-  const [error, setError] = useState<string | null>(null);
+  const [requestStore] = useState(() => {
+    let snapshot = EMPTY_REQUEST_STATE;
+    const listeners = new Set<() => void>();
+    return {
+      subscribe(listener: () => void) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      getSnapshot() {
+        return snapshot;
+      },
+      update(next: Partial<typeof EMPTY_REQUEST_STATE>) {
+        snapshot = { ...snapshot, ...next };
+        listeners.forEach((listener) => listener());
+      },
+    };
+  });
+  const { loadingWindows, error } = useSyncExternalStore(
+    requestStore.subscribe,
+    requestStore.getSnapshot,
+    () => EMPTY_REQUEST_STATE
+  );
 
   const fetchSuggestions = async () => {
-    if (!segments.length) return;
-
-    const totalDuration = segments[segments.length - 1].end;
-    const w = buildBrollWindows(segments, {
-      windowSeconds: 6,
-      videoDuration: totalDuration
-    });
-    setWindows(w);
+    if (!windows.length) return;
 
     const initialLoading: Record<string, boolean> = {};
-    w.forEach(win => initialLoading[win.id] = true);
-    setLoadingWindows(initialLoading);
-    setError(null);
+    windows.forEach(win => initialLoading[win.id] = true);
+    const resultsPromise = fetchBrollSuggestions(windows);
+    requestStore.update({ loadingWindows: initialLoading, error: null });
 
     try {
-      const results = await fetchBrollSuggestions(w);
+      const results = await resultsPromise;
       const map: Record<string, SuggestionResult> = {};
       const newBrolls: BRollClip[] = [];
 
@@ -99,9 +126,11 @@ export function BRollPanel({ segments, brolls, setBrolls }: Props) {
 
       setSuggestions(map);
     } catch (error) {
-      setError(error instanceof Error ? error.message : "Failed to fetch B-roll suggestions.");
+      requestStore.update({
+        error: error instanceof Error ? error.message : "Failed to fetch B-roll suggestions.",
+      });
     } finally {
-      setLoadingWindows({});
+      requestStore.update({ loadingWindows: EMPTY_LOADING_WINDOWS });
     }
   };
 
@@ -110,8 +139,7 @@ export function BRollPanel({ segments, brolls, setBrolls }: Props) {
 
     const initialLoading: Record<string, boolean> = {};
     windows.forEach(win => initialLoading[win.id] = true);
-    setLoadingWindows(initialLoading);
-    setError(null);
+    requestStore.update({ loadingWindows: initialLoading, error: null });
 
     try {
       const results = await fetchBrollSuggestions(windows);
@@ -150,14 +178,20 @@ export function BRollPanel({ segments, brolls, setBrolls }: Props) {
       );
       toast({ title: "B-Roll Auto-Applied", description: `Added ${newBrolls.length} clips automatically.` });
     } catch (error) {
-      setError(error instanceof Error ? error.message : "Failed to auto-apply B-roll clips.");
+      requestStore.update({
+        error: error instanceof Error ? error.message : "Failed to auto-apply B-roll clips.",
+      });
     } finally {
-      setLoadingWindows({});
+      requestStore.update({ loadingWindows: EMPTY_LOADING_WINDOWS });
     }
   };
 
   useEffect(() => {
-    if (segments.length) fetchSuggestions();
+    if (!segments.length) return;
+    const request = requestAnimationFrame(() => {
+      void fetchSuggestions();
+    });
+    return () => cancelAnimationFrame(request);
   }, [segments.length]);
 
   const assignClip = (win: BRollWindow, clip: SuggestionResult["clips"][number]) => {
