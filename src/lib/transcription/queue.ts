@@ -12,7 +12,7 @@ export function getTranscriptionQueue(): Queue<TranscriptionJobData> {
       connection: createQueueRedisConnection(),
       defaultJobOptions: {
         attempts: 3,
-        backoff: { type: "exponential", delay: 10_000 },
+        backoff: { type: "exponential", delay: 30_000 },
         removeOnComplete: 100,
         removeOnFail: 500,
       },
