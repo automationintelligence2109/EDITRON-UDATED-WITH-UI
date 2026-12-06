@@ -6,6 +6,7 @@
     "dev": "next dev -p 3000",
     "build": "next build && node -e \"const fs = require('node:fs'); fs.cpSync('.next/static', '.next/standalone/.next/static', { recursive: true }); fs.cpSync('public', '.next/standalone/public', { recursive: true });\"",
     "start": "NODE_ENV=production node .next/standalone/server.js",
+    "start:production": "prisma migrate deploy && node server.js",
     "lint": "eslint .",
     "test": "tsx --test src/lib/motion/*.test.ts src/lib/*.test.ts",
     "worker:transcribe": "tsx src/workers/transcription-worker.ts",

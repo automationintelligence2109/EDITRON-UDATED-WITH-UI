@@ -18,7 +18,7 @@ The local in-memory transcription fallback is for development when PostgreSQL or
 | Transcription and cut processing | `editron-transcriptions` | `npm run worker:transcribe` | `TranscriptionJob` |
 | Captioned MP4 export | `editron-exports` | `npm run worker:export` | `ExportJob` |
 
-`docker compose up --build` starts PostgreSQL, Redis, the web app, and both workers. The web service runs `prisma migrate deploy` before accepting traffic. The export worker uses the same container image as the web service so it has FFmpeg, Python dependencies, and the matching Playwright Chromium browser.
+`docker compose up --build` starts PostgreSQL, Redis, the web app, and both workers. The production container runs `prisma migrate deploy` before starting the web server; in Docker deployments, `DATABASE_URL` must point to the intended PostgreSQL database. The workers wait for the web service health check, so its migrations finish before workers start. The export worker uses the same container image as the web service so it has FFmpeg, Python dependencies, and the matching Playwright Chromium browser.
 
 ## R2 keys and retention
 

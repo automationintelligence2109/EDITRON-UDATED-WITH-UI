@@ -81,7 +81,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: ["sh", "-c", "npm run db:migrate:deploy && npm start"]
     restart: unless-stopped
 
   transcription-worker:
