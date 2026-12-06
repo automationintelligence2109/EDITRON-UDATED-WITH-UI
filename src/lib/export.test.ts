@@ -50,12 +50,22 @@ test("export API responses validate job and completed download shapes", () => {
     status: "QUEUED",
   }).success, true);
   assert.equal(exportStatusSchema.safeParse({
-    status: "SUCCEEDED",
+    status: "completed",
     stage: "complete",
     progress: 100,
     error: null,
-    downloadUrl: "https://example.com/export.mp4",
+    result: {
+      videoUrl: "https://example.com/preview.mp4",
+      downloadUrl: "https://example.com/export.mp4",
+    },
   }).success, true);
+  assert.equal(exportStatusSchema.safeParse({
+    status: "completed",
+    stage: "complete",
+    progress: 100,
+    error: null,
+    result: null,
+  }).success, false);
 });
 
 test("local media byte ranges are bounded by the asset size", () => {

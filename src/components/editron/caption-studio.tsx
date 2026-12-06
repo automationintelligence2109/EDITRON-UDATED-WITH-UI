@@ -323,6 +323,7 @@ export function CaptionStudio({
   const [exportProgress, setExportProgress] = useState(0);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [exportDownloadUrl, setExportDownloadUrl] = useState<string | null>(null);
+  const [exportVideoUrl, setExportVideoUrl] = useState<string | null>(null);
   const exportStorageKey = sourceKey ? `editron-export-job:${sourceKey}` : null;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -364,7 +365,7 @@ export function CaptionStudio({
 
         const status = parsedStatus.data;
         setExportProgress(status.progress);
-        if (status.status === "FAILED") {
+        if (status.status === "failed") {
           try {
             if (window.localStorage.getItem(storageKey) === jobId) {
               window.localStorage.removeItem(storageKey);
@@ -375,12 +376,13 @@ export function CaptionStudio({
           setExportMsg(`Export failed. ${status.error || "Video export failed. Please try again."}`);
           return;
         }
-        if (status.status === "SUCCEEDED") {
-          if (!status.downloadUrl) {
-            throw new Error("The completed MP4 is not available for download.");
+        if (status.status === "completed") {
+          if (!status.result) {
+            throw new Error("The completed MP4 result is not available.");
           }
 
-          setExportDownloadUrl(status.downloadUrl);
+          setExportVideoUrl(status.result.videoUrl);
+          setExportDownloadUrl(status.result.downloadUrl);
           const downloadMarkerKey = `${storageKey}:downloaded:${jobId}`;
           let downloadAlreadyStarted = false;
           try {
@@ -394,7 +396,7 @@ export function CaptionStudio({
 
           if (!downloadAlreadyStarted) {
             const link = document.createElement("a");
-            link.href = status.downloadUrl;
+            link.href = status.result.downloadUrl;
             link.download = "editron-captioned-video.mp4";
             link.rel = "noopener";
             document.body.appendChild(link);
@@ -611,6 +613,7 @@ export function CaptionStudio({
       setErrorMsg(null);
       setExportMsg(null);
       setExportDownloadUrl(null);
+      setExportVideoUrl(null);
       setExportProgress(0);
       setIsExportingVideo(false);
       setAspectRatio(16 / 9);
@@ -639,6 +642,7 @@ export function CaptionStudio({
         setErrorMsg(null);
         setExportMsg(null);
         setExportDownloadUrl(null);
+        setExportVideoUrl(null);
         setExportProgress(0);
         setIsExportingVideo(false);
         setSavedProjectId(project.id);
@@ -1117,6 +1121,7 @@ export function CaptionStudio({
     setIsExportingVideo(true);
     setExportProgress(0);
     setExportDownloadUrl(null);
+    setExportVideoUrl(null);
     setExportMsg("Starting server export…");
 
     try {
@@ -1623,38 +1628,53 @@ export function CaptionStudio({
               </div>
               {/* Export progress bar */}
               {(isExportingVideo || exportMsg) && (
-                <div role="status" aria-live="polite" className="mt-3 rounded-lg border border-border bg-background px-4 py-2">
-                  <div className="flex items-center gap-2 text-xs">
-                    {exportMsg && exportMsg.startsWith("Export failed") ? (
-                      <AlertCircle className="size-4 text-red-500" />
-                    ) : isExportingVideo ? (
-                      <Loader2 className="size-4 animate-spin text-primary" />
-                    ) : (
-                      <Clapperboard className="size-4 text-primary" />
-                    )}
-                    <span className={cn("font-medium", exportMsg?.startsWith("Export failed") ? "text-red-500" : "text-white")}>
-                      {exportMsg || "Processing…"}
-                    </span>
-                  </div>
-                  {isExportingVideo && (
-                    <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-secondary">
-                      <motion.div
-                        className="h-full bg-primary"
-                        initial={false}
-                        animate={{ width: `${exportProgress}%` }}
-                        transition={{ duration: 0.2 }}
-                      />
+                <div className="mt-3 rounded-lg border border-border bg-background px-4 py-2">
+                  <div role="status" aria-live="polite">
+                    <div className="flex items-center gap-2 text-xs">
+                      {exportMsg && exportMsg.startsWith("Export failed") ? (
+                        <AlertCircle className="size-4 text-red-500" />
+                      ) : isExportingVideo ? (
+                        <Loader2 className="size-4 animate-spin text-primary" />
+                      ) : (
+                        <Clapperboard className="size-4 text-primary" />
+                      )}
+                      <span className={cn("font-medium", exportMsg?.startsWith("Export failed") ? "text-red-500" : "text-white")}>
+                        {exportMsg || "Processing…"}
+                      </span>
                     </div>
-                  )}
+                    {isExportingVideo && (
+                      <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-secondary">
+                        <motion.div
+                          className="h-full bg-primary"
+                          initial={false}
+                          animate={{ width: `${exportProgress}%` }}
+                          transition={{ duration: 0.2 }}
+                        />
+                      </div>
+                    )}
+                  </div>
                   {exportDownloadUrl && !isExportingVideo && (
-                    <a
-                      className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary underline"
-                      href={exportDownloadUrl}
-                      download="editron-captioned-video.mp4"
-                    >
-                      <Download className="size-3.5" />
-                      Download MP4
-                    </a>
+                    <>
+                      {exportVideoUrl && (
+                        <video
+                          className="mt-3 w-full max-w-2xl rounded-lg border border-border bg-black"
+                          src={exportVideoUrl}
+                          controls
+                          playsInline
+                          preload="metadata"
+                        >
+                          Your browser cannot play this exported video.
+                        </video>
+                      )}
+                      <a
+                        className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary underline"
+                        href={exportDownloadUrl}
+                        download="editron-captioned-video.mp4"
+                      >
+                        <Download className="size-3.5" />
+                        Download MP4
+                      </a>
+                    </>
                   )}
                 </div>
               )}

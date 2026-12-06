@@ -15,11 +15,22 @@ export const exportRequestSchema = z.object({
 export type ExportRequest = z.infer<typeof exportRequestSchema>;
 
 export const exportStatusSchema = z.object({
-  status: z.enum(["QUEUED", "PROCESSING", "SUCCEEDED", "FAILED"]),
+  status: z.enum(["queued", "processing", "completed", "failed"]),
   stage: z.string(),
   progress: z.number().int().min(0).max(100),
   error: z.string().nullable(),
-  downloadUrl: z.string().url().nullable(),
+  result: z.object({
+    videoUrl: z.string().url(),
+    downloadUrl: z.string().url(),
+  }).nullable(),
+}).superRefine((status, context) => {
+  if (status.status === "completed" && !status.result) {
+    context.addIssue({
+      code: "custom",
+      message: "A completed export must include its result URLs.",
+      path: ["result"],
+    });
+  }
 });
 
 export const exportQueuedSchema = z.object({

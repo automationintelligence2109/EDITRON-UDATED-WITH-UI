@@ -7,7 +7,7 @@
 3. The editor loads the processed video and timed captions. Caption edits, trim changes, B-roll, and style settings are collected into an export snapshot.
 4. The export API validates ownership and snapshot data, creates an `ExportJob` row, and adds a job to the `editron-exports` queue.
 5. The export worker stages the already-processed source and B-roll, opens the protected internal renderer in Chromium, captures the editor's canvas output, converts it to MP4 with FFmpeg, and uploads the result to R2.
-6. The editor saves the job ID per source, resumes polling when the project is reopened, and starts a browser download when the MP4 is ready. A fallback download link remains available; the browser controls the destination folder. Signed R2 URLs expire after one hour.
+6. The status API maps the database's `SUCCEEDED` state to `completed` and signs separate inline-preview and attachment URLs from the saved output key. The editor saves the job ID per source, resumes polling when reopened, displays the finished video, and starts a browser download; a fallback link remains available. The browser controls the destination folder. Signed R2 URLs expire after one hour.
 
 DeepFilterNet is used only during transcription cut processing to clean the source audio. The resulting processed MP4 is what the export worker uses; the export worker does not invoke DeepFilterNet. A retry of the cut stage can run denoising again.
 

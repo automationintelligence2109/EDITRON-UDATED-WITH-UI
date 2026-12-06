@@ -28,22 +28,40 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
     return NextResponse.json({ error: "Export job not found." }, { status: 404 });
   }
 
-  let downloadUrl: string | null = null;
-  if (job.status === ExportJobStatus.SUCCEEDED && job.outputKey) {
+  let result: { videoUrl: string; downloadUrl: string } | null = null;
+  if (job.status === ExportJobStatus.SUCCEEDED) {
+    if (!job.outputKey) {
+      console.error(`[Export] Completed job ${jobId} has no saved output key.`);
+      return NextResponse.json({ error: "Export output is unavailable." }, { status: 500 });
+    }
+
     const exportPrefix = `${getUserR2Prefix(userId)}exports/`;
     if (!job.outputKey.startsWith(exportPrefix) || job.outputKey.includes("..")) {
       console.error(`[Export] Job ${jobId} has an invalid output key.`);
       return NextResponse.json({ error: "Export output is unavailable." }, { status: 500 });
     }
-    downloadUrl = await createR2ReadUrl(job.outputKey, true);
+
+    const [videoUrl, downloadUrl] = await Promise.all([
+      createR2ReadUrl(job.outputKey),
+      createR2ReadUrl(job.outputKey, true),
+    ]);
+    result = { videoUrl, downloadUrl };
   }
 
+  const status = job.status === ExportJobStatus.SUCCEEDED
+    ? "completed"
+    : job.status === ExportJobStatus.PROCESSING
+      ? "processing"
+      : job.status === ExportJobStatus.FAILED
+        ? "failed"
+        : "queued";
+
   return NextResponse.json({
-    status: job.status,
+    status,
     stage: job.stage,
     progress: job.progress,
     error: job.error,
-    downloadUrl,
+    result,
   }, {
     headers: { "Cache-Control": "no-store" },
   });
