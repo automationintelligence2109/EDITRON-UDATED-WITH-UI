@@ -8,8 +8,24 @@ import {
   getFinalizationProgress,
   getMediaContentType,
   isAllowedExternalBrollUrl,
+  mapBrollAssetUrls,
   parseMediaRange,
 } from "./export/types";
+
+test("maps each B-roll clip to a unique local asset URL", () => {
+  const urls = mapBrollAssetUrls([
+    { id: "clip-one" },
+    { id: "clip-two" },
+    { id: "clip-three" },
+  ], "http://127.0.0.1:3000");
+
+  assert.deepEqual(urls, {
+    "clip-one": "http://127.0.0.1:3000/media/broll-0",
+    "clip-two": "http://127.0.0.1:3000/media/broll-1",
+    "clip-three": "http://127.0.0.1:3000/media/broll-2",
+  });
+  assert.equal(new Set(Object.values(urls)).size, 3);
+});
 
 test("external B-roll allows HTTPS assets from supported providers", () => {
   assert.equal(isAllowedExternalBrollUrl("https://videos.pexels.com/video.mp4"), true);

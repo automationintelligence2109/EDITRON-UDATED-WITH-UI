@@ -14,6 +14,15 @@ export const exportRequestSchema = z.object({
 
 export type ExportRequest = z.infer<typeof exportRequestSchema>;
 
+export function mapBrollAssetUrls(
+  clips: readonly { id: string }[],
+  baseUrl: string,
+): Record<string, string> {
+  return Object.fromEntries(
+    clips.map((clip, index) => [clip.id, `${baseUrl}/media/broll-${index}`]),
+  );
+}
+
 export const exportStatusSchema = z.object({
   status: z.enum(["queued", "processing", "completed", "failed"]),
   stage: z.string(),

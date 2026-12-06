@@ -22,6 +22,7 @@ import {
   getFinalizationProgress,
   getMediaContentType,
   isAllowedExternalBrollUrl,
+  mapBrollAssetUrls,
   parseMediaRange,
   exportRequestSchema,
   type BrowserExportPayload,
@@ -241,6 +242,7 @@ function startLocalAssetServer(
 
 async function transcodeToMp4(
   inputPath: string,
+  sourcePath: string,
   outputPath: string,
   durationSeconds: number,
   jobId: string,
@@ -252,14 +254,18 @@ async function transcodeToMp4(
       "-hide_banner",
       "-loglevel", "error",
       "-i", inputPath,
+      "-i", sourcePath,
       "-map", "0:v:0",
-      "-map", "0:a?",
+      "-map", "1:a:0?",
       "-c:v", "libx264",
+      "-r", "30",
+      "-fps_mode", "cfr",
       "-preset", "veryfast",
       "-crf", "20",
       "-pix_fmt", "yuv420p",
       "-c:a", "aac",
       "-b:a", "192k",
+      "-shortest",
       "-movflags", "+faststart",
       "-progress", "pipe:1",
       "-nostats",
@@ -334,15 +340,16 @@ async function renderWithBrowser(
     snapshot: parsedSnapshot,
   });
   const assets = new Map<string, LocalAsset>([["source", sourceAsset]]);
-  const brollUrls: Record<string, string> = {};
-  for (const [clipId, asset] of brollAssets) {
-    const assetId = `broll-${brollUrls.length}`;
+  for (const [index, clip] of request.snapshot.brolls.entries()) {
+    const asset = brollAssets.get(clip.id);
+    if (!asset) throw new Error(`B-roll asset ${clip.id} is missing from this export.`);
+    const assetId = `broll-${index}`;
     assets.set(assetId, asset);
-    brollUrls[clipId] = `${assetId}`;
   }
 
   const uploadToken = randomUUID();
   const { server, baseUrl } = await startLocalAssetServer(assets, outputWebmPath, uploadToken);
+  const brollUrls = mapBrollAssetUrls(request.snapshot.brolls, baseUrl);
   const renderBaseUrl = env.EXPORT_RENDER_URL || "http://127.0.0.1:3000/export-render";
   if (!env.EXPORT_RENDER_SECRET) {
     await new Promise<void>((resolve, reject) => {
@@ -351,50 +358,94 @@ async function renderWithBrowser(
     throw new Error("EXPORT_RENDER_SECRET is not configured.");
   }
   let browser: Browser | null = null;
-  try {
-    browser = await chromium.launch({
-      headless: true,
-      executablePath: env.EXPORT_BROWSER_PATH || undefined,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
-    await page.exposeFunction("reportEditronProgress", async (progress: number) => {
-      const boundedProgress = Math.max(0, Math.min(70, Math.round(progress)));
-      await db.exportJob.update({
-        where: { id: job.id },
-        data: { stage: "rendering", progress: boundedProgress },
+  let browserClosePromise: Promise<void> | null = null;
+  let timedOut = false;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutMs = Math.max(120_000, job.durationSeconds * 3_000 + 60_000);
+  const timeoutError = new Error(
+    `Export browser render exceeded its ${Math.ceil(timeoutMs / 1_000)}-second time limit.`,
+  );
+  const closeBrowser = (): Promise<void> => {
+    if (!browser) return Promise.resolve();
+    if (!browserClosePromise) browserClosePromise = browser.close();
+    return browserClosePromise;
+  };
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      void closeBrowser().catch((error: unknown) => {
+        console.error("[Export worker] Could not close browser after render timeout:", error);
       });
-    });
-    const pageUrl = new URL(renderBaseUrl);
-    const renderUrl = pageUrl.toString();
-    await page.route(renderUrl, (route) => route.continue({
-      headers: {
-        ...route.request().headers(),
-        "x-editron-render-token": env.EXPORT_RENDER_SECRET || "",
-      },
-    }));
-    await page.goto(renderUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
-    await page.waitForFunction(() => window.editronExportReady === true, { timeout: 30_000 });
+      reject(timeoutError);
+    }, timeoutMs);
+  });
 
-    const rendererPayload: BrowserExportPayload = {
-      sourceUrl: `${baseUrl}/media/source`,
-      brollUrls: Object.fromEntries(
-        Object.entries(brollUrls).map(([clipId, assetId]) => [clipId, `${baseUrl}/media/${assetId}`]),
-      ),
-      segments: request.snapshot.segments,
-      style: request.snapshot.style,
-      brolls: request.snapshot.brolls,
-      brollTransitionsEnabled: request.snapshot.brollTransitionsEnabled ?? true,
-      quality: request.quality,
-      durationSeconds: request.durationSeconds,
-      resultUrl: `${baseUrl}/result?token=${uploadToken}`,
-    };
-    await page.evaluate(async (payload) => {
-      if (!window.startEditronExport) throw new Error("Export renderer did not initialize.");
-      await window.startEditronExport(payload);
-    }, rendererPayload);
+  try {
+    const renderPromise = (async () => {
+      browser = await chromium.launch({
+        headless: true,
+        executablePath: env.EXPORT_BROWSER_PATH || undefined,
+        args: ["--no-sandbox", "--disable-dev-shm-usage"],
+        timeout: timeoutMs,
+      });
+      if (timedOut) {
+        await closeBrowser();
+        throw timeoutError;
+      }
+
+      const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+      await page.exposeFunction("reportEditronProgress", async (progress: number) => {
+        const boundedProgress = Math.max(0, Math.min(70, Math.round(progress)));
+        await db.exportJob.update({
+          where: { id: job.id },
+          data: { stage: "rendering", progress: boundedProgress },
+        });
+      });
+      const pageUrl = new URL(renderBaseUrl);
+      const renderUrl = pageUrl.toString();
+      await page.route(renderUrl, (route) => route.continue({
+        headers: {
+          ...route.request().headers(),
+          "x-editron-render-token": env.EXPORT_RENDER_SECRET || "",
+        },
+      }));
+      await page.goto(renderUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      await page.waitForFunction(
+        () => window.editronExportReady === true,
+        undefined,
+        { timeout: timeoutMs },
+      );
+
+      const rendererPayload: BrowserExportPayload = {
+        sourceUrl: `${baseUrl}/media/source`,
+        brollUrls,
+        segments: request.snapshot.segments,
+        style: request.snapshot.style,
+        brolls: request.snapshot.brolls,
+        brollTransitionsEnabled: request.snapshot.brollTransitionsEnabled ?? true,
+        quality: request.quality,
+        durationSeconds: request.durationSeconds,
+        resultUrl: `${baseUrl}/result?token=${uploadToken}`,
+      };
+      await Promise.race([
+        page.evaluate(async (payload) => {
+          if (!window.startEditronExport) throw new Error("Export renderer did not initialize.");
+          await window.startEditronExport(payload);
+        }, rendererPayload),
+        timeoutPromise,
+      ]);
+    })();
+
+    await Promise.race([renderPromise, timeoutPromise]);
   } finally {
-    if (browser) await browser.close();
+    if (timeoutId !== null) clearTimeout(timeoutId);
+    if (timedOut) {
+      void closeBrowser().catch((error: unknown) => {
+        console.error("[Export worker] Could not close timed-out browser:", error);
+      });
+    } else {
+      await closeBrowser();
+    }
     await new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
     });
@@ -475,7 +526,7 @@ async function processExport(jobId: string, userId: string): Promise<void> {
       where: { id: jobId },
       data: { stage: "finalizing", progress: 71 },
     });
-    await transcodeToMp4(webmPath, mp4Path, record.durationSeconds, jobId);
+    await transcodeToMp4(webmPath, sourcePath, mp4Path, record.durationSeconds, jobId);
 
     const { client, bucket } = getR2Client();
     outputKey = `${expectedPrefix}exports/${jobId}.mp4`;

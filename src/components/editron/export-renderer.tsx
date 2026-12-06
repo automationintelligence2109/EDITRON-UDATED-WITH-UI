@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { isBrollImage } from "@/lib/broll";
 import { getExportDimensions } from "@/lib/export-dimensions";
+import { getFontFamily } from "@/lib/languages";
 import type { BrowserExportPayload } from "@/lib/export/types";
 import {
   assignBrollTransitions,
@@ -71,7 +72,29 @@ async function renderExport(
     throw new Error("Cannot export a video without a valid duration.");
   }
 
-  await document.fonts.ready;
+  const fontWeight = payload.style.fontWeight ?? (payload.style.bold ? 800 : 500);
+  const fontFaces = [
+    `${payload.style.italic ? "italic" : "normal"} ${fontWeight} 16px ${getFontFamily(payload.style.fontFamily)}`,
+    ...(payload.style.activeWordFontFamily
+      ? [
+          `${payload.style.activeWordFontStyle ?? "italic"} ${payload.style.activeWordFontWeight ?? 400} 16px ${getFontFamily(payload.style.activeWordFontFamily)}`,
+        ]
+      : []),
+  ];
+  try {
+    const loadedFaces = await Promise.all(
+      fontFaces.map((fontFace) => document.fonts.load(fontFace)),
+    );
+    await document.fonts.ready;
+    const missingFontIndex = loadedFaces.findIndex((loaded) => loaded.length === 0);
+    if (missingFontIndex !== -1) {
+      throw new Error(`Font face was unavailable: ${fontFaces[missingFontIndex]}.`);
+    }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Unknown browser font error.";
+    throw new Error(`Export could not load a required caption font. ${reason}`);
+  }
+
   const { width, height } = getExportDimensions(
     sourceVideo.videoWidth,
     sourceVideo.videoHeight,

@@ -78,7 +78,9 @@ RUN apt-get update && \
         ca-certificates \
         openssl \
         curl \
-        fonts-liberation && \
+        fonts-liberation \
+        fonts-noto-core \
+        fonts-noto-color-emoji && \
     rm -rf /var/lib/apt/lists/*
 
 RUN arch="$(uname -m)"; \

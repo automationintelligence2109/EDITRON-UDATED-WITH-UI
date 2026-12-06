@@ -117,6 +117,29 @@ export function drawFrame(
   }
 }
 
+export function drawCaptionOverlay(
+  ctx: CanvasRenderingContext2D,
+  timeSeconds: number,
+  projectState: DrawFrameProjectState,
+  outputSize: DrawFrameOutputSize,
+): void {
+  const { width, height, scale } = outputSize;
+  ctx.clearRect(0, 0, width, height);
+
+  const segmentIndex = activeSegmentIndex(projectState.segments, timeSeconds);
+  if (segmentIndex >= 0) {
+    drawCaption(
+      ctx,
+      projectState.segments[segmentIndex],
+      width,
+      height,
+      projectState.style,
+      scale,
+      timeSeconds,
+    );
+  }
+}
+
 function drawCover(
   ctx: CanvasRenderingContext2D,
   source: CanvasImageSource,

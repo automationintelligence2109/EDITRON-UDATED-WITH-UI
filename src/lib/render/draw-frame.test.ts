@@ -3,7 +3,11 @@ import test from "node:test";
 import { DEFAULT_STYLE, type CaptionSegment } from "../captions";
 import type { BRollClip } from "../broll";
 import { activeBrollTransitionAt } from "../broll-transitions";
-import { getFrameLayersAt, type DrawFrameProjectState } from "./draw-frame";
+import {
+  drawCaptionOverlay,
+  getFrameLayersAt,
+  type DrawFrameProjectState,
+} from "./draw-frame";
 
 const segments: CaptionSegment[] = [
   { id: "caption-a", start: 1, end: 2, text: "First caption" },
@@ -51,4 +55,30 @@ test("selects active transitions unless transitions are disabled", () => {
     getFrameLayersAt(broll.start, { ...state, brollTransitionsEnabled: false }).transition,
     null,
   );
+});
+
+test("draws only the active caption over a transparent clear", () => {
+  const operations: string[] = [];
+  const ctx = {
+    globalAlpha: 1,
+    clearRect: () => operations.push("clear"),
+    save: () => undefined,
+    restore: () => undefined,
+    measureText: (text: string) => ({ width: text.length * 10 }) as TextMetrics,
+    translate: () => undefined,
+    scale: () => undefined,
+    fillText: (text: string) => operations.push(text),
+  } as unknown as CanvasRenderingContext2D;
+
+  drawCaptionOverlay(
+    ctx,
+    1.5,
+    {
+      ...state,
+      segments: [{ id: "caption-overlay", start: 1, end: 2, text: "Hello 😀" }],
+    },
+    { width: 640, height: 360, scale: 1 },
+  );
+
+  assert.deepEqual(operations, ["clear", "Hello", "😀"]);
 });
