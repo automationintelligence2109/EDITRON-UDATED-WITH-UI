@@ -27,18 +27,6 @@ export type TranscriptionResult = {
   timingSource: TimingSource;
   denoiseApplied?: boolean;
   denoiseStatus?: string;
-  motionGraphics?: Array<{
-    id: string;
-    type: "intro-reveal" | "lower-third" | "keyword-highlight" | "scene-accent" | "outro-card";
-    preset: "clean-reveal" | "minimal-underline" | "lower-third-slide" | "scene-hit" | "outro-reveal";
-    start: number;
-    end: number;
-    text: string;
-    position: "top-left" | "top-center" | "top-right" | "center" | "bottom-left" | "bottom-center" | "bottom-right";
-    accentColor: string;
-  }>;
-  motionSource?: "ai" | "deterministic";
-  motionIntensity?: "minimal" | "balanced" | "dynamic";
 };
 
 export type TranscriptionProgress = {

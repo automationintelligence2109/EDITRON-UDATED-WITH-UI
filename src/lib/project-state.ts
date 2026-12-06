@@ -89,37 +89,6 @@ const brollSchema = z.object({
   transitionOrder: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
 });
 
-const motionGraphicSchema = z.object({
-  id: z.string().trim().min(1).max(200),
-  type: z.enum([
-    "intro-reveal",
-    "lower-third",
-    "keyword-highlight",
-    "scene-accent",
-    "outro-card",
-  ]),
-  preset: z.enum([
-    "clean-reveal",
-    "minimal-underline",
-    "lower-third-slide",
-    "scene-hit",
-    "outro-reveal",
-  ]),
-  start: z.number().finite().min(0),
-  end: z.number().finite().min(0),
-  text: z.string().trim().max(500),
-  position: z.enum([
-    "top-left",
-    "top-center",
-    "top-right",
-    "center",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-  ]),
-  accentColor: z.string().trim().regex(/^#[0-9A-Fa-f]{6}$/),
-});
-
 export const projectSnapshotSchema = z.object({
   sourceName: z.string().min(1).max(255),
   isAudio: z.boolean(),
@@ -130,9 +99,6 @@ export const projectSnapshotSchema = z.object({
   wordsPerCaption: z.number().int().min(1).max(12),
   autoEmojiEnabled: z.boolean(),
   brollTransitionsEnabled: z.boolean().optional(),
-  motionGraphics: z.array(motionGraphicSchema).max(40).optional(),
-  motionIntensity: z.enum(["minimal", "balanced", "dynamic"]).optional(),
-  motionSource: z.enum(["ai", "deterministic"]).optional(),
 });
 
 export const createProjectSchema = z.object({

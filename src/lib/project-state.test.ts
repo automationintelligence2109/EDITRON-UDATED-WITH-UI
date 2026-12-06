@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { projectSnapshotSchema } from "./project-state";
 
-test("loads saved projects while dropping removed caption animation settings", () => {
+test("loads saved projects while dropping removed animation settings", () => {
   const result = projectSnapshotSchema.safeParse({
     sourceName: "clip.mp4",
     isAudio: false,
@@ -27,11 +27,26 @@ test("loads saved projects while dropping removed caption animation settings", (
     aspectRatio: 16 / 9,
     wordsPerCaption: 5,
     autoEmojiEnabled: false,
+    motionGraphics: [{
+      id: "legacy-motion",
+      type: "keyword-highlight",
+      preset: "minimal-underline",
+      start: 0,
+      end: 1,
+      text: "legacy",
+      position: "bottom-center",
+      accentColor: "#FFFFFF",
+    }],
+    motionIntensity: "dynamic",
+    motionSource: "ai",
   });
 
   assert.equal(result.success, true);
   if (!result.success) return;
   assert.equal("animation" in result.data.style, false);
   assert.equal("animationSpeed" in result.data.style, false);
+  assert.equal("motionGraphics" in result.data, false);
+  assert.equal("motionIntensity" in result.data, false);
+  assert.equal("motionSource" in result.data, false);
   assert.equal(result.data.segments[0].hidden, true);
 });

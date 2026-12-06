@@ -6,8 +6,10 @@
 2. The transcription API creates a `TranscriptionJob` row and enqueues it on the `editron-transcriptions` BullMQ queue. The transcription worker downloads the input, calls Replicate for word timings, runs the Python/FFmpeg cut engine, and saves the processed MP4 and job result.
 3. The editor loads the processed video and timed captions. Caption edits, trim changes, B-roll, and style settings are collected into an export snapshot.
 4. The export API validates ownership and snapshot data, creates an `ExportJob` row, and adds a job to the `editron-exports` queue.
-5. The export worker stages the source and B-roll, opens the protected internal renderer in Chromium, captures the editor's canvas output, converts it to MP4 with FFmpeg, and uploads the result to R2.
-6. The editor polls the export job and receives a signed download URL when it succeeds. Signed R2 URLs expire after one hour.
+5. The export worker stages the already-processed source and B-roll, opens the protected internal renderer in Chromium, captures the editor's canvas output, converts it to MP4 with FFmpeg, and uploads the result to R2.
+6. The editor saves the job ID per source, resumes polling when the project is reopened, and starts a browser download when the MP4 is ready. A fallback download link remains available; the browser controls the destination folder. Signed R2 URLs expire after one hour.
+
+DeepFilterNet is used only during transcription cut processing to clean the source audio. The resulting processed MP4 is what the export worker uses; the export worker does not invoke DeepFilterNet. A retry of the cut stage can run denoising again.
 
 The local in-memory transcription fallback is for development when PostgreSQL or Redis is not configured. It is rejected in production. Export jobs always require PostgreSQL and Redis.
 
@@ -27,7 +29,7 @@ Object names are scoped by a SHA-256 hash of the account identifier, not the raw
 | Key prefix | Contents | Retention behavior |
 | --- | --- | --- |
 | `users/<user-hash>/transcription-input/` | Original upload and temporary extracted audio | Deleted by the transcription worker after success or terminal failure. A source may remain during retries or if the worker cannot reach R2 for cleanup. |
-| `users/<user-hash>/transcription-cache/<job-id>/` | Cached transcript and motion-plan results used across retries | No automatic expiration policy. |
+| `users/<user-hash>/transcription-cache/<job-id>/` | Cached transcript results used across retries | No automatic expiration policy. |
 | `users/<user-hash>/source/` | Processed MP4 used by the editor and export | Kept in the bucket; there is no automatic expiration policy. |
 | `users/<user-hash>/broll/` | Uploaded B-roll and generated thumbnails | Kept in the bucket; there is no automatic expiration policy. |
 | `users/<user-hash>/exports/` | Final MP4 downloads | Kept in the bucket; there is no automatic expiration policy. |

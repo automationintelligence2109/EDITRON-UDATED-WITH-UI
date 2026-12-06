@@ -31,38 +31,6 @@ const transcriptionResultSchema = z.object({
   timingSource: z.enum(["word", "estimated"]).optional(),
   denoiseApplied: z.boolean().optional(),
   denoiseStatus: z.string().max(1_000).optional(),
-  motionGraphics: z.array(z.object({
-    id: z.string().trim().min(1).max(200),
-    type: z.enum([
-      "intro-reveal",
-      "lower-third",
-      "keyword-highlight",
-      "scene-accent",
-      "outro-card",
-    ]),
-    preset: z.enum([
-      "clean-reveal",
-      "minimal-underline",
-      "lower-third-slide",
-      "scene-hit",
-      "outro-reveal",
-    ]),
-    start: z.number().finite().min(0),
-    end: z.number().finite().min(0),
-    text: z.string().trim().max(500),
-    position: z.enum([
-      "top-left",
-      "top-center",
-      "top-right",
-      "center",
-      "bottom-left",
-      "bottom-center",
-      "bottom-right",
-    ]),
-    accentColor: z.string().trim().regex(/^#[0-9A-Fa-f]{6}$/),
-  })).max(40).optional(),
-  motionSource: z.enum(["ai", "deterministic"]).optional(),
-  motionIntensity: z.enum(["minimal", "balanced", "dynamic"]).optional(),
 });
 
 type TranscriptionResult = z.infer<typeof transcriptionResultSchema>;

@@ -17,14 +17,6 @@ import Replicate from "replicate";
 import { getR2Client, getUserR2Prefix } from "@/lib/r2";
 import { applyAutoEmojis } from "@/lib/emojis";
 import { createReplicateFetch, isReplicateRateLimitError } from "@/lib/transcription/replicate-fetch";
-import {
-  makeFallbackMotionPlan,
-  mergeMotionPlans,
-  motionPlanSchema,
-  parseMotionPlanText,
-  type MotionPlan,
-} from "@/lib/motion-graphics";
-import { buildMotionPrompt } from "@/lib/motion-director-prompt";
 import type { CaptionSegment } from "@/lib/captions";
 import { parseWords, type WordItem } from "@/lib/transcription/parse-words";
 import { remapWords, type KeepRange } from "@/lib/timeline-remap";
@@ -197,60 +189,6 @@ export function groupIntoCaptions(words: WordItem[], wordsPerCaption: number): W
   finishCaption();
 
   return captions;
-}
-
-async function generateAutomaticMotionPlan(
-  segments: CaptionSegment[],
-  duration: number,
-  signal: AbortSignal,
-  onReplicateCall: () => void,
-): Promise<MotionPlan> {
-  const fallback = makeFallbackMotionPlan(
-    segments,
-    duration,
-    "dynamic",
-  );
-  const token = process.env.REPLICATE_API_TOKEN;
-  const model = process.env.MOTION_GRAPHICS_MODEL || "openai/gpt-oss-20b";
-  if (!token) return fallback;
-
-  const prompt = buildMotionPrompt(segments, duration);
-
-  try {
-    const replicate = new Replicate({
-      auth: token,
-      fetch: createReplicateFetch((input, init) => fetch(input, {
-        ...init,
-        signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
-      })),
-    });
-    onReplicateCall();
-    const output = await replicate.run(model as `${string}/${string}` | `${string}/${string}:${string}`, {
-      input: {
-        prompt,
-        max_tokens: 1800,
-        temperature: 0.4,
-        presence_penalty: 0,
-        frequency_penalty: 0,
-      },
-    });
-    const plan = parseMotionPlanText(output, duration, segments);
-    if (plan.elements.length === 0) {
-      console.warn(
-        "[Transcribe worker] Motion AI returned no usable graphics; raw output:",
-        JSON.stringify(output).slice(0, 400),
-      );
-      return fallback;
-    }
-    return mergeMotionPlans(plan, fallback, duration);
-  } catch (error) {
-    if (isReplicateRateLimitError(error)) {
-      throw new TranscriptionServiceError("The transcription service is busy. Please wait a moment and try again.");
-    }
-    if (isRetryableTranscriptionError(error)) throw error;
-    console.warn("[Transcribe worker] Automatic motion planning failed; using deterministic fallback.", error);
-    return fallback;
-  }
 }
 
 export function isMissingR2Object(error: unknown): boolean {
@@ -613,27 +551,6 @@ export async function processTranscriptionJob(
       return [range[0], range[1]];
     });
     const outputPath = cutResult.output_path;
-    const { stdout: processedDurationOutput } = await execFileAsync(
-      FFPROBE,
-      [
-        "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
-        outputPath,
-      ],
-      {
-        encoding: "utf8",
-        timeout: Math.min(15_000, getCommandTimeout()),
-        maxBuffer: 1024 * 1024,
-        signal: controller.signal,
-      },
-    );
-    assertJobActive();
-    const motionDuration = Number(processedDurationOutput.trim());
-    if (!Number.isFinite(motionDuration) || motionDuration <= 0) {
-      throw new Error("Could not read the processed video duration.");
-    }
-
     const denoiseApplied =
       typeof cutResult.denoise?.applied === "boolean"
         ? cutResult.denoise.applied
@@ -661,26 +578,6 @@ export async function processTranscriptionJob(
       text: caption.text,
       words: caption.words,
     }));
-    setStage("planning_motion");
-    await updateProgress(onProgress, "planning_motion", 82);
-    const motionPlanKey =
-      `${getUserR2Prefix(job.userId)}transcription-cache/${job.jobId}/motion-plan.json`;
-    const motionPlan = await getOrCreateCachedStep(
-      () => readCachedJson(motionPlanKey, (value) => motionPlanSchema.parse(value)),
-      (value) => writeCachedJson(motionPlanKey, value),
-      () => generateAutomaticMotionPlan(
-        captions,
-        motionDuration,
-        controller.signal,
-        () => {
-          metrics.replicateCalls += 1;
-        },
-      ),
-    );
-    assertJobActive();
-    console.log(
-      `[Transcribe worker] Motion plan: ${motionPlan.source}, ${motionPlan.elements.length} graphic(s).`,
-    );
     setStage("saving_video");
     await updateProgress(onProgress, "saving_video", 92);
     const processedVideoInfo = await stat(outputPath);
@@ -705,9 +602,6 @@ export async function processTranscriptionJob(
       timingSource: parsedWords.timingSource,
       denoiseApplied,
       denoiseStatus,
-      motionGraphics: motionPlan.elements,
-      motionSource: motionPlan.source,
-      motionIntensity: "balanced",
     };
   } finally {
     clearTimeout(timeoutId);

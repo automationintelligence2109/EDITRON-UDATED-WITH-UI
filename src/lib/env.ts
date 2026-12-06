@@ -50,7 +50,6 @@ const serverEnvironmentSchema = z.object({
   PYTHON_BIN: optionalString,
   FFMPEG_PATH: optionalString,
   FFPROBE_PATH: optionalString,
-  MOTION_GRAPHICS_MODEL: optionalString,
   REPLICATE_MODEL_VERSION: optionalString.refine((value) => {
     if (!value) return true;
     const slash = value.indexOf("/");

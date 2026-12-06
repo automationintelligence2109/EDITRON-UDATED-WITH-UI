@@ -37,7 +37,7 @@ Set these in `.env` for worker-backed transcription:
 
 For Google sign-in, also configure `AUTH_ENABLED=true`, `NEXT_PUBLIC_AUTH_ENABLED=true`, `NEXTAUTH_URL`, `NEXTAUTH_SECRET`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET`.
 
-Optional settings include `PYTHON_BIN`, `FFMPEG_PATH`, `FFPROBE_PATH`, `TRANSCRIPTION_WORKER_CONCURRENCY`, `EXPORT_WORKER_CONCURRENCY`, `MAX_TRANSCRIPTIONS_PER_HOUR`, and `MOTION_GRAPHICS_MODEL`. B-roll search can use `PEXELS_API_KEY` and/or `PIXABAY_API_KEY`; the hook-title endpoint can use `GROQ_API_KEY`, `GEMINI_API_KEY`, or `ANTHROPIC_API_KEY`. See `.env.example` for defaults and the full set of supported settings.
+Optional settings include `PYTHON_BIN`, `FFMPEG_PATH`, `FFPROBE_PATH`, `TRANSCRIPTION_WORKER_CONCURRENCY`, `EXPORT_WORKER_CONCURRENCY`, and `MAX_TRANSCRIPTIONS_PER_HOUR`. B-roll search can use `PEXELS_API_KEY` and/or `PIXABAY_API_KEY`; the hook-title endpoint can use `GROQ_API_KEY`, `GEMINI_API_KEY`, or `ANTHROPIC_API_KEY`. See `.env.example` for defaults and the full set of supported settings.
 
 ## Running and testing
 

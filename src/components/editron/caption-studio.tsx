@@ -79,10 +79,6 @@ import type { ExportQuality } from "@/lib/export-dimensions";
 import { isInterruptedPlayback } from "@/lib/media-playback";
 import { hasUnsavedWorkspaceWork } from "@/lib/workspace-session";
 import { brollBelongsToSegment, regroupCaptions } from "@/lib/caption-regroup";
-import {
-  type MotionGraphic,
-  type MotionIntensity,
-} from "@/lib/motion-graphics";
 import { exportQueuedSchema, exportStatusSchema } from "@/lib/export/types";
 
 type Stage = "idle" | "uploading" | "queued" | "transcribing" | "timing" | "done" | "error";
@@ -151,9 +147,6 @@ export function CaptionStudio({
   const [style, setStyle] = useState<CaptionStyle>(DEFAULT_STYLE);
   const [brolls, setBrolls] = useState<BRollClip[]>([]);
   const [brollTransitionsEnabled, setBrollTransitionsEnabled] = useState(true);
-  const [motionGraphics, setMotionGraphics] = useState<MotionGraphic[]>([]);
-  const [motionIntensity, setMotionIntensity] = useState<MotionIntensity>("balanced");
-  const [motionSource, setMotionSource] = useState<"ai" | "deterministic" | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [aspectRatio, setAspectRatio] = useState<number>(16 / 9);
@@ -330,14 +323,138 @@ export function CaptionStudio({
   const [exportProgress, setExportProgress] = useState(0);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [exportDownloadUrl, setExportDownloadUrl] = useState<string | null>(null);
+  const exportStorageKey = sourceKey ? `editron-export-job:${sourceKey}` : null;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const exportPollControllerRef = useRef<AbortController | null>(null);
   const loadedInitialFileRef = useRef<File | null>(null);
   const generationRequestIdRef = useRef(0);
   const generationAbortControllerRef = useRef<AbortController | null>(null);
   const [dragOver, setDragOver] = useState(false);
+
+  const watchExport = useCallback(async (jobId: string, storageKey: string): Promise<void> => {
+    exportPollControllerRef.current?.abort();
+    const controller = new AbortController();
+    exportPollControllerRef.current = controller;
+    setIsExportingVideo(true);
+    setExportMsg("Export queued. Waiting for a worker…");
+
+    try {
+      while (!controller.signal.aborted) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 1_000));
+        const statusResponse = await fetch(`/api/exports/${jobId}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const responseBody: unknown = await statusResponse.json();
+        if (!statusResponse.ok) {
+          const responseError = responseBody && typeof responseBody === "object" &&
+            "error" in responseBody && typeof responseBody.error === "string"
+            ? responseBody.error
+            : "Could not check export progress.";
+          throw new Error(responseError);
+        }
+
+        const parsedStatus = exportStatusSchema.safeParse(responseBody);
+        if (!parsedStatus.success) {
+          throw new Error("The export worker returned an invalid status.");
+        }
+
+        const status = parsedStatus.data;
+        setExportProgress(status.progress);
+        if (status.status === "FAILED") {
+          try {
+            if (window.localStorage.getItem(storageKey) === jobId) {
+              window.localStorage.removeItem(storageKey);
+            }
+          } catch (error) {
+            console.error("[CaptionStudio] Could not clear failed export state:", error);
+          }
+          setExportMsg(`Export failed. ${status.error || "Video export failed. Please try again."}`);
+          return;
+        }
+        if (status.status === "SUCCEEDED") {
+          if (!status.downloadUrl) {
+            throw new Error("The completed MP4 is not available for download.");
+          }
+
+          setExportDownloadUrl(status.downloadUrl);
+          const downloadMarkerKey = `${storageKey}:downloaded:${jobId}`;
+          let downloadAlreadyStarted = false;
+          try {
+            downloadAlreadyStarted = window.localStorage.getItem(downloadMarkerKey) === "true";
+            if (!downloadAlreadyStarted) {
+              window.localStorage.setItem(downloadMarkerKey, "true");
+            }
+          } catch (error) {
+            console.error("[CaptionStudio] Could not persist export download state:", error);
+          }
+
+          if (!downloadAlreadyStarted) {
+            const link = document.createElement("a");
+            link.href = status.downloadUrl;
+            link.download = "editron-captioned-video.mp4";
+            link.rel = "noopener";
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setExportMsg("MP4 ready. Download started; use the button below if it does not appear in Downloads.");
+          } else {
+            setExportMsg("MP4 ready. Use Download MP4 to save it to your Downloads folder.");
+          }
+          return;
+        }
+
+        setExportMsg(status.stage === "preparing" ? "Preparing export media…"
+          : status.stage === "rendering" ? "Rendering captions and B-roll…"
+            : status.stage === "finalizing" ? "Finishing your MP4…"
+              : "Waiting for an export worker…");
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.error("[CaptionStudio] Could not monitor server export:", error);
+      const message = error instanceof Error ? error.message : "Could not check export progress.";
+      setExportMsg(`Export failed to connect. ${message} The server may still be rendering; reopen this project to check again.`);
+    } finally {
+      if (exportPollControllerRef.current === controller) {
+        exportPollControllerRef.current = null;
+        setIsExportingVideo(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!sourceKey || !exportStorageKey) return;
+    let jobId: string | null;
+    try {
+      jobId = window.localStorage.getItem(exportStorageKey);
+    } catch (error) {
+      console.error("[CaptionStudio] Could not restore export state:", error);
+      return;
+    }
+    if (!jobId) return;
+
+    const parsedJob = exportQueuedSchema.safeParse({ jobId, status: "QUEUED" });
+    if (!parsedJob.success) {
+      console.error("[CaptionStudio] Saved export job ID is invalid.");
+      try {
+        window.localStorage.removeItem(exportStorageKey);
+      } catch (error) {
+        console.error("[CaptionStudio] Could not clear invalid export state:", error);
+      }
+      return;
+    }
+
+    const timerId = window.setTimeout(() => {
+      void watchExport(parsedJob.data.jobId, exportStorageKey);
+    }, 0);
+    return () => {
+      window.clearTimeout(timerId);
+      exportPollControllerRef.current?.abort();
+    };
+  }, [sourceKey, exportStorageKey, watchExport]);
 
   const projectSnapshot = useMemo<ProjectSnapshot>(() => ({
     sourceName,
@@ -349,9 +466,6 @@ export function CaptionStudio({
     wordsPerCaption,
     autoEmojiEnabled: true,
     brollTransitionsEnabled,
-    motionGraphics,
-    motionIntensity,
-    motionSource: motionSource ?? undefined,
   }), [
     sourceName,
     isAudio,
@@ -361,9 +475,6 @@ export function CaptionStudio({
     aspectRatio,
     wordsPerCaption,
     brollTransitionsEnabled,
-    motionGraphics,
-    motionIntensity,
-    motionSource,
   ]);
 
   useEffect(() => {
@@ -443,9 +554,6 @@ export function CaptionStudio({
     aspectRatio,
     wordsPerCaption,
     brollTransitionsEnabled,
-    motionGraphics,
-    motionIntensity,
-    motionSource,
     onSavedProjectChange,
     saveRetry,
   ]);
@@ -496,12 +604,6 @@ export function CaptionStudio({
       setSegments([]);
       setTimingSource(null);
       setBrolls([]);
-      setMotionGraphics([]);
-      setMotionSource(null);
-      setMotionIntensity("balanced");
-      setMotionGraphics([]);
-      setMotionIntensity("balanced");
-      setMotionSource(null);
       setCurrentTime(0);
       setDuration(0);
       setIsPlaying(false);
@@ -510,6 +612,7 @@ export function CaptionStudio({
       setExportMsg(null);
       setExportDownloadUrl(null);
       setExportProgress(0);
+      setIsExportingVideo(false);
       setAspectRatio(16 / 9);
     },
     [videoUrl, onSavedProjectChange, stage, file, savedProjectId, projectSaveState]
@@ -534,6 +637,10 @@ export function CaptionStudio({
         skipSuggestionsRef.current = true;
         skipAutosaveRef.current = true;
         setErrorMsg(null);
+        setExportMsg(null);
+        setExportDownloadUrl(null);
+        setExportProgress(0);
+        setIsExportingVideo(false);
         setSavedProjectId(project.id);
         projectIdRef.current = project.id;
         setSourceKey(project.sourceKey);
@@ -552,9 +659,6 @@ export function CaptionStudio({
         setWordsPerCaption(snapshot.wordsPerCaption);
         setWordsPerCaptionInput(String(snapshot.wordsPerCaption));
         setBrollTransitionsEnabled(snapshot.brollTransitionsEnabled ?? true);
-        setMotionGraphics(snapshot.motionGraphics ?? []);
-        setMotionIntensity(snapshot.motionIntensity ?? "balanced");
-        setMotionSource(snapshot.motionSource ?? (snapshot.motionGraphics?.length ? "deterministic" : null));
         setVideoUrl(savedVideoUrl);
         setStage("done");
         setProjectLoadState("ready");
@@ -711,23 +815,6 @@ export function CaptionStudio({
         data.timingSource === "word" || data.timingSource === "estimated"
           ? data.timingSource
           : null,
-      );
-      setMotionGraphics(
-        Array.isArray(data.motionGraphics)
-          ? data.motionGraphics
-          : [],
-      );
-      setMotionSource(
-        data.motionSource === "ai" || data.motionSource === "deterministic"
-          ? data.motionSource
-          : null,
-      );
-      setMotionIntensity(
-        data.motionIntensity === "minimal" ||
-        data.motionIntensity === "balanced" ||
-        data.motionIntensity === "dynamic"
-          ? data.motionIntensity
-          : "balanced",
       );
       setStage("done");
       toast({
@@ -1025,12 +1112,12 @@ export function CaptionStudio({
   };
 
   const exportVideo = async (): Promise<void> => {
-    if (!segments.length || !videoUrl || !sourceKey || isAudio || duration <= 0) return;
+    if (!segments.length || !videoUrl || !sourceKey || !exportStorageKey || isAudio || duration <= 0) return;
 
     setIsExportingVideo(true);
     setExportProgress(0);
     setExportDownloadUrl(null);
-    setExportMsg("Queueing your export?");
+    setExportMsg("Starting server export…");
 
     try {
       const enqueueResponse = await fetch("/api/exports", {
@@ -1043,39 +1130,29 @@ export function CaptionStudio({
           snapshot: projectSnapshot,
         }),
       });
-      const queued = exportQueuedSchema.safeParse(await enqueueResponse.json());
-      if (!enqueueResponse.ok || !queued.success) {
-        throw new Error("Could not queue this export. Check the service configuration and try again.");
+      const enqueueBody: unknown = await enqueueResponse.json();
+      if (!enqueueResponse.ok) {
+        const responseError = enqueueBody && typeof enqueueBody === "object" &&
+          "error" in enqueueBody && typeof enqueueBody.error === "string"
+          ? enqueueBody.error
+          : "Could not queue this export. Please try again.";
+        throw new Error(responseError);
+      }
+      const queued = exportQueuedSchema.safeParse(enqueueBody);
+      if (!queued.success) {
+        throw new Error("The export service returned an invalid job.");
       }
 
-      setExportMsg("Waiting for an export worker?");
-      while (true) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 1_000));
-        const statusResponse = await fetch(`/api/exports/${queued.data.jobId}`, { cache: "no-store" });
-        if (!statusResponse.ok) throw new Error("Could not check export progress.");
-        const parsedStatus = exportStatusSchema.safeParse(await statusResponse.json());
-        if (!parsedStatus.success) throw new Error("The export worker returned an invalid status.");
-
-        const status = parsedStatus.data;
-        setExportProgress(status.progress);
-        if (status.status === "FAILED") {
-          throw new Error(status.error || "Video export failed. Please try again.");
-        }
-        if (status.status === "SUCCEEDED") {
-          if (!status.downloadUrl) throw new Error("The completed MP4 is not available for download.");
-          setExportDownloadUrl(status.downloadUrl);
-          setExportMsg("Your MP4 is ready to download.");
-          return;
-        }
-        setExportMsg(status.stage === "preparing" ? "Preparing export media?"
-          : status.stage === "rendering" ? "Rendering captions and B-roll?"
-            : status.stage === "finalizing" ? "Finishing your MP4?"
-              : "Waiting for an export worker?");
+      try {
+        window.localStorage.setItem(exportStorageKey, queued.data.jobId);
+        window.localStorage.removeItem(`${exportStorageKey}:downloaded:${queued.data.jobId}`);
+      } catch (error) {
+        console.error("[CaptionStudio] Could not persist export state:", error);
       }
+      await watchExport(queued.data.jobId, exportStorageKey);
     } catch (error) {
       console.error("[CaptionStudio] Server export failed:", error);
       setExportMsg(error instanceof Error ? `Export failed. ${error.message}` : "Export failed. Please try again.");
-    } finally {
       setIsExportingVideo(false);
     }
   };
