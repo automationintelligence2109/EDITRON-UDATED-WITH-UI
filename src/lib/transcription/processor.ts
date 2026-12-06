@@ -44,7 +44,7 @@ const MAX_PROCESSING_TIME_MS = 55 * 60 * 1000;
 const MAX_JOB_TIME_MS = 60 * 60 * 1000;
 const MAX_JOB_TIME_MESSAGE = "Video processing exceeded the 60-minute job limit.";
 const REPLICATE_MODEL_INPUT_CONFIG = {
-  audioField: "file_url",
+  audioField: "audio",
   translateField: "translate",
 } as const;
 const INPUT_EXTENSIONS = new Set([
